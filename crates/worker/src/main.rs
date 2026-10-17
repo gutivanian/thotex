@@ -1,0 +1,290 @@
+//! thotex-worker — ThoTeX compiler worker (separate process from the API).
+//!
+//! The worker polls the `builds` table for QUEUED jobs, snapshots the
+//! project's files into an isolated per-job directory, runs XeLaTeX with an
+//! explicit argv (no shell), enforces a timeout, honors cancellation, validates
+//! the PDF artifact, and records the outcome back in the database.
+//!
+//! Execution is serial: one job at a time. The API process never spawns a
+//! compiler.
+//!
+//! Sandboxing (dev VM, no Docker — accepted by the operator):
+//! - The compiler runs as the unprivileged `nobody` user via `setpriv` when
+//!   that user exists, with a job-local HOME/TEXMFVAR/XDG_CACHE_HOME so the
+//!   TeX installation itself is never written to.
+//! - The compiler environment is cleared and rebuilt minimally (no secrets,
+//!   no proxy variables, no DATABASE_URL leak into the child).
+//! - The child runs in its own process group; timeout/cancel kills the whole
+//!   group (SIGKILL).
+//! - DEV-ONLY LIMITATION: this VM has no user namespaces / containers, so
+//!   isolation is OS-user-level only. The compiler can still read
+//!   world-readable files and use CPU/RAM beyond the timeout kill. Production
+//!   MUST run builds in containers as a non-root user per docs/SECURITY.md.
+
+mod job;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use sqlx::{
+    postgres::{PgConnectOptions, PgPoolOptions},
+    PgPool,
+};
+use uuid::Uuid;
+
+use crate::job::ClaimedJob;
+
+/// Per-job scratch root. Removed after every build (success or failure).
+const WORK_ROOT: &str = "/home/hatch/workspace/thotex/.build-work";
+/// Durable artifact root. `artifacts/<build_id>/output.pdf` is kept.
+const ARTIFACTS_ROOT: &str = "/home/hatch/workspace/thotex/artifacts";
+
+/// Worker-wide configuration, resolved once at startup.
+#[derive(Clone)]
+pub struct WorkerConfig {
+    /// Absolute path to the xelatex binary.
+    pub xelatex: String,
+    /// Absolute path to setpriv (only meaningful when `priv_drop` is Some).
+    pub setpriv: String,
+    /// (uid, gid) the compiler child is dropped to, or None to run as-is.
+    pub priv_drop: Option<(u32, u32)>,
+    pub work_root: String,
+    pub artifacts_root: String,
+}
+
+#[tokio::main]
+async fn main() {
+    let pool = build_pool().await.unwrap_or_else(|e| {
+        eprintln!("FATAL: invalid database configuration: {e}");
+        std::process::exit(1);
+    });
+    let config = WorkerConfig::detect();
+
+    for dir in [&config.work_root, &config.artifacts_root] {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("FATAL: cannot create {dir}: {e}");
+            std::process::exit(1);
+        }
+        ensure_traversal(dir);
+    }
+
+    match recover_stuck_jobs(&pool).await {
+        Ok(n) => println!("thotex-worker: recovered {n} stuck job(s)"),
+        Err(e) => eprintln!("thotex-worker: startup recovery failed: {e}"),
+    }
+
+    println!("thotex-worker: polling for builds (serial execution)");
+    loop {
+        match claim_job(&pool).await {
+            Ok(Some(job)) => {
+                println!("thotex-worker: claimed build {}", job.id);
+                if let Err(e) = job::run_job(&pool, &config, job).await {
+                    eprintln!("thotex-worker: job error: {e}");
+                }
+            }
+            Ok(None) => tokio::time::sleep(Duration::from_secs(1)).await,
+            Err(e) => {
+                eprintln!("thotex-worker: claim error: {e}");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    }
+}
+
+impl WorkerConfig {
+    fn detect() -> Self {
+        // Prefer the direct TeX Live path: on this VM the `nobody` user cannot
+        // traverse group-permissioned symlink farms (e.g. ~/.local/bin), but
+        // the TeX Live tree itself is world-readable by design.
+        let xelatex = [
+            "/home/hatch/texlive/2026/bin/x86_64-linux/xelatex",
+            "/home/hatch/.local/bin/xelatex",
+        ]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .unwrap_or_else(|| {
+            eprintln!("FATAL: no xelatex binary found");
+            std::process::exit(1);
+        })
+        .to_string();
+
+        let setpriv = "/usr/bin/setpriv".to_string();
+        let priv_drop = match (Path::new(&setpriv).exists(), resolve_nobody()) {
+            (true, Some((uid, gid))) => {
+                println!("thotex-worker: compiler will run as uid={uid} gid={gid} via setpriv");
+                Some((uid, gid))
+            }
+            _ => {
+                // DEV-ONLY: this VM runs the compiler as the worker's uid
+                // (root here). Production must use non-root per docs/SECURITY.md.
+                eprintln!(
+                    "thotex-worker: WARNING: privilege drop unavailable; compiler runs as current user (dev-only limitation)"
+                );
+                None
+            }
+        };
+
+        Self {
+            xelatex,
+            setpriv,
+            priv_drop,
+            work_root: WORK_ROOT.to_string(),
+            artifacts_root: ARTIFACTS_ROOT.to_string(),
+        }
+    }
+}
+
+/// Resolve the `nobody` user to (uid, gid). Returns None when the user does
+/// not exist or `id` cannot be executed.
+fn resolve_nobody() -> Option<(u32, u32)> {
+    let uid_out = std::process::Command::new("id")
+        .args(["-u", "nobody"])
+        .output()
+        .ok()?;
+    let gid_out = std::process::Command::new("id")
+        .args(["-g", "nobody"])
+        .output()
+        .ok()?;
+    if !uid_out.status.success() || !gid_out.status.success() {
+        return None;
+    }
+    let uid: u32 = String::from_utf8_lossy(&uid_out.stdout)
+        .trim()
+        .parse()
+        .ok()?;
+    let gid: u32 = String::from_utf8_lossy(&gid_out.stdout)
+        .trim()
+        .parse()
+        .ok()?;
+    Some((uid, gid))
+}
+
+/// Ensure every ancestor of `dir` (up to /home/hatch) is traversable (`o+x`).
+/// Needed so the unprivileged compiler child can reach its job directory by
+/// absolute path. Only adds traverse — never read — permission. Idempotent.
+fn ensure_traversal(dir: &str) {
+    let mut current = Path::new(dir);
+    loop {
+        let _ = std::process::Command::new("/usr/bin/chmod")
+            .args(["o+x", &current.to_string_lossy()])
+            .status();
+        match current.parent() {
+            Some(parent)
+                if parent.starts_with("/home/hatch") && parent != Path::new("/home/hatch") =>
+            {
+                current = parent;
+            }
+            _ => break,
+        }
+    }
+}
+
+/// Requeue jobs left in PREPARING/RUNNING by a dead worker. A job is retried
+/// at most twice; afterwards it is marked FAILED with `WORKER_CRASH`.
+async fn recover_stuck_jobs(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE builds
+         SET status = CASE WHEN attempts >= 1 THEN 'FAILED' ELSE 'QUEUED' END,
+             error_code = CASE WHEN attempts >= 1 THEN 'WORKER_CRASH' ELSE error_code END,
+             started_at = CASE WHEN attempts >= 1 THEN started_at ELSE NULL END,
+             completed_at = CASE WHEN attempts >= 1 THEN now() ELSE NULL END,
+             attempts = attempts + 1,
+             log = CASE WHEN attempts >= 1
+                        THEN log || E'\n[thotex-worker] worker died mid-build; giving up after 2 attempts'
+                        ELSE log END
+         WHERE status IN ('PREPARING', 'RUNNING')",
+    )
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+/// Claim the oldest QUEUED job, moving it to PREPARING atomically.
+/// `FOR UPDATE SKIP LOCKED` keeps concurrent claimants from colliding
+/// (relevant if a second worker is ever started).
+async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, project_id, engine, root_file FROM builds
+         WHERE status = 'QUEUED'
+         ORDER BY created_at
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    match row {
+        Some((id, project_id, engine, root_file)) => {
+            sqlx::query("UPDATE builds SET status = 'PREPARING', started_at = now() WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(Some(ClaimedJob {
+                id,
+                project_id,
+                engine,
+                root_file,
+            }))
+        }
+        None => {
+            tx.rollback().await?;
+            Ok(None)
+        }
+    }
+}
+
+/// Build the pool from `DATABASE_URL`, falling back to the operator-managed
+/// `/home/hatch/.config/thotex/pg.env` (mode 600, never committed).
+/// (Same pattern as the API's `build_pool`.)
+async fn build_pool() -> Result<PgPool, String> {
+    let pool_options = PgPoolOptions::new().max_connections(5);
+
+    if let Ok(url) = std::env::var("DATABASE_URL") {
+        if !url.trim().is_empty() {
+            return pool_options
+                .connect(&url)
+                .await
+                .map_err(|e| format!("DATABASE_URL invalid: {e}"));
+        }
+    }
+
+    let vars = read_env_file("/home/hatch/.config/thotex/pg.env")?;
+    let get = |k: &str| {
+        vars.get(k)
+            .cloned()
+            .ok_or_else(|| format!("pg.env missing {k}"))
+    };
+    let options = PgConnectOptions::new()
+        .host(&get("PGHOST")?)
+        .port(
+            get("PGPORT")?
+                .parse::<u16>()
+                .map_err(|e| format!("bad PGPORT: {e}"))?,
+        )
+        .database(&get("PGDATABASE")?)
+        .username(&get("PGUSER")?)
+        .password(&get("PGPASSWORD")?);
+
+    pool_options
+        .connect_with(options)
+        .await
+        .map_err(|e| format!("database unreachable via pg.env: {e}"))
+}
+
+fn read_env_file(path: &str) -> Result<HashMap<String, String>, String> {
+    let content = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let mut vars = HashMap::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            vars.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    Ok(vars)
+}

@@ -1,0 +1,535 @@
+//! Single build-job lifecycle: snapshot -> compile -> validate -> cleanup.
+//!
+//! The compiler is spawned with an explicit argv (never a shell), in its own
+//! process group, with a cleared-and-rebuilt environment, optionally dropped
+//! to the `nobody` uid via setpriv (see crate docs for the dev-VM limits).
+
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use tokio::io::AsyncReadExt;
+use uuid::Uuid;
+
+use crate::WorkerConfig;
+
+/// Hard wall-clock limit for one compilation.
+const BUILD_TIMEOUT_SECS: u64 = 120;
+/// How often the supervisor checks for CANCEL_REQUESTED while compiling.
+const CANCEL_POLL_MS: u64 = 500;
+/// Per-stream stdout/stderr capture cap; stored log keeps the tail.
+const STREAM_CAP_BYTES: usize = 102_400;
+/// Stored `builds.log` keeps at most this many trailing bytes.
+const LOG_TAIL_BYTES: usize = 204_800;
+/// Artifacts larger than this are rejected as invalid.
+const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024;
+
+pub struct ClaimedJob {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub engine: String,
+    pub root_file: String,
+}
+
+enum Outcome {
+    Exited(std::process::ExitStatus),
+    TimedOut,
+    CancelRequested,
+}
+
+/// Run one claimed job to a terminal state. Always cleans the job's scratch
+/// directory; artifacts are copied out before cleanup.
+pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> Result<(), String> {
+    if job.engine != "xelatex" {
+        return finish_failed(
+            pool,
+            job.id,
+            "UNSUPPORTED_ENGINE",
+            "worker only implements the xelatex engine".to_string(),
+            String::new(),
+        )
+        .await;
+    }
+
+    let job_dir = PathBuf::from(&config.work_root).join(job.id.to_string());
+    let src_dir = job_dir.join("src");
+    let out_dir = job_dir.join("out");
+    let texmf_dir = job_dir.join("texmfvar");
+    let fcache_dir = job_dir.join("fcache");
+    for dir in [&src_dir, &out_dir, &texmf_dir, &fcache_dir] {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    }
+
+    // --- Snapshot: materialize the project's files from the database. ---
+    let files: Vec<(String, String)> =
+        sqlx::query_as("SELECT path, content FROM files WHERE project_id = $1")
+            .bind(job.project_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("load files: {e}"))?;
+
+    let mut written = 0usize;
+    for (path, content) in &files {
+        let rel = match thotex_common::validate_relative_path(path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "build {}: skipping invalid stored path {path:?}: {e}",
+                    job.id
+                );
+                continue;
+            }
+        };
+        let dest = src_dir.join(&rel);
+        // Defense in depth: the validator already forbids `..` and absolute
+        // paths, but never trust a single check with filesystem writes.
+        if !dest.starts_with(&src_dir) {
+            eprintln!("build {}: path escapes srcdir, skipped: {rel}", job.id);
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("mkdir parent: {e}"))?;
+        }
+        tokio::fs::write(&dest, content)
+            .await
+            .map_err(|e| format!("write {rel}: {e}"))?;
+        written += 1;
+    }
+    if written == 0 {
+        cleanup(&job_dir).await;
+        return finish_failed(
+            pool,
+            job.id,
+            "NO_SOURCE_FILES",
+            "project has no valid source files".to_string(),
+            String::new(),
+        )
+        .await;
+    }
+
+    // Content hash of the exact inputs compiled (sorted path + content).
+    let mut hasher = Sha256::new();
+    let mut sorted: Vec<(&String, &String)> = files.iter().map(|(p, c)| (p, c)).collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    for (path, content) in sorted {
+        hasher.update(path.as_bytes());
+        hasher.update(b"\x00");
+        hasher.update(content.as_bytes());
+        hasher.update(b"\x00");
+    }
+    let source_hash = hex::encode(hasher.finalize());
+    sqlx::query("UPDATE builds SET source_hash = $1, status = 'RUNNING' WHERE id = $2")
+        .bind(&source_hash)
+        .bind(job.id)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("mark RUNNING: {e}"))?;
+
+    // --- Privilege drop: hand the job dir to the unprivileged compiler user. ---
+    let mut drop_privs = false;
+    if let Some((uid, gid)) = config.priv_drop {
+        match prepare_unprivileged(&job_dir, uid, gid).await {
+            Ok(()) => drop_privs = true,
+            Err(e) => eprintln!(
+                "build {}: privilege-drop setup failed ({e}); compiling as current user (DEV ONLY)",
+                job.id
+            ),
+        }
+    }
+
+    // A cancel that arrived during PREPARING is honored before spawning.
+    if is_cancel_requested(pool, job.id).await? {
+        cleanup(&job_dir).await;
+        return finish_cancelled(
+            pool,
+            job.id,
+            "cancelled before compilation started".to_string(),
+        )
+        .await;
+    }
+
+    // --- Spawn the compiler: explicit argv, no shell, own process group. ---
+    let mut child = spawn_compiler(config, &job, &src_dir, &out_dir, &job_dir, drop_privs)
+        .map_err(|e| format!("spawn compiler: {e}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_reader = tokio::spawn(async move { read_capped(stdout_pipe).await });
+    let err_reader = tokio::spawn(async move { read_capped(stderr_pipe).await });
+
+    let (outcome, stdout, stderr) =
+        match supervise(pool, job.id, &mut child, out_reader, err_reader).await {
+            Ok(t) => t,
+            Err(e) => {
+                cleanup(&job_dir).await;
+                return finish_failed(pool, job.id, "WORKER_ERROR", e, String::new()).await;
+            }
+        };
+
+    let mut log = String::from_utf8_lossy(&stdout).into_owned();
+    if !stderr.is_empty() {
+        log.push_str("\n--- stderr ---\n");
+        log.push_str(&String::from_utf8_lossy(&stderr));
+    }
+    let log = tail_bytes(&log, LOG_TAIL_BYTES);
+
+    let result = match outcome {
+        Outcome::CancelRequested => {
+            finish_cancelled(pool, job.id, append_note(log, "cancelled by user")).await
+        }
+        Outcome::TimedOut => {
+            let log = append_note(
+                log,
+                &format!("thotex-worker: build timed out after {BUILD_TIMEOUT_SECS}s; process group killed"),
+            );
+            finish_terminal(pool, job.id, "TIMED_OUT", None, log).await
+        }
+        Outcome::Exited(status) => {
+            if status.success() {
+                validate_success(pool, config, &job, &out_dir, log).await
+            } else {
+                let code =
+                    missing_package(&log).map_or("COMPILATION_FAILED", |_| "MISSING_PACKAGE");
+                finish_failed(
+                    pool,
+                    job.id,
+                    code,
+                    format!("xelatex exited with status {status}"),
+                    log,
+                )
+                .await
+            }
+        }
+    };
+
+    cleanup(&job_dir).await;
+    result
+}
+
+/// Validate a zero-exit compilation: the expected PDF must exist, start with
+/// `%PDF`, and have a sane size. On success the artifact is copied to durable
+/// storage and the build is marked SUCCEEDED.
+async fn validate_success(
+    pool: &PgPool,
+    config: &WorkerConfig,
+    job: &ClaimedJob,
+    out_dir: &Path,
+    log: String,
+) -> Result<(), String> {
+    let stem = Path::new(&job.root_file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main");
+    let pdf_path = out_dir.join(format!("{stem}.pdf"));
+
+    let valid = match tokio::fs::metadata(&pdf_path).await {
+        Ok(meta) => {
+            let size = meta.len();
+            if size == 0 || size > MAX_ARTIFACT_BYTES {
+                false
+            } else {
+                match tokio::fs::read(&pdf_path).await {
+                    Ok(bytes) => bytes.starts_with(b"%PDF"),
+                    Err(_) => false,
+                }
+            }
+        }
+        Err(_) => false,
+    };
+
+    if !valid {
+        return finish_failed(
+            pool,
+            job.id,
+            "INVALID_ARTIFACT",
+            "xelatex exited 0 but no valid PDF was produced".to_string(),
+            log,
+        )
+        .await;
+    }
+
+    let dest_dir = PathBuf::from(&config.artifacts_root).join(job.id.to_string());
+    tokio::fs::create_dir_all(&dest_dir)
+        .await
+        .map_err(|e| format!("mkdir artifacts: {e}"))?;
+    let dest = dest_dir.join("output.pdf");
+    tokio::fs::copy(&pdf_path, &dest)
+        .await
+        .map_err(|e| format!("store artifact: {e}"))?;
+
+    sqlx::query(
+        "UPDATE builds SET status = 'SUCCEEDED', artifact_path = $1, log = $2, completed_at = now()
+         WHERE id = $3",
+    )
+    .bind(dest.to_string_lossy().to_string())
+    .bind(&log)
+    .bind(job.id)
+    .execute(pool)
+    .await
+    .map_err(|e| format!("mark SUCCEEDED: {e}"))?;
+    println!("build {}: SUCCEEDED ({})", job.id, dest.display());
+    Ok(())
+}
+
+/// Build the compiler command. With `drop_privs`, the binary is executed via
+/// setpriv as the unprivileged user; either way argv is explicit (no shell).
+fn spawn_compiler(
+    config: &WorkerConfig,
+    job: &ClaimedJob,
+    src_dir: &Path,
+    out_dir: &Path,
+    job_dir: &Path,
+    drop_privs: bool,
+) -> Result<tokio::process::Child, String> {
+    let mut std_cmd = if drop_privs {
+        let (uid, gid) = config
+            .priv_drop
+            .ok_or("privilege drop requested but not configured")?;
+        let mut c = std::process::Command::new(&config.setpriv);
+        c.args([
+            "--reuid",
+            &uid.to_string(),
+            "--regid",
+            &gid.to_string(),
+            "--clear-groups",
+            &config.xelatex,
+        ]);
+        c
+    } else {
+        std::process::Command::new(&config.xelatex)
+    };
+
+    std_cmd
+        .arg("-interaction=nonstopmode")
+        .arg("-halt-on-error")
+        .arg(format!("-output-directory={}", out_dir.display()))
+        .arg(&job.root_file)
+        .current_dir(src_dir)
+        // Minimal, job-local environment: no secrets, no proxy config, no
+        // DATABASE_URL can leak into the compiler process.
+        .env_clear()
+        .env("HOME", job_dir)
+        .env("TEXMFVAR", job_dir.join("texmfvar"))
+        .env("TEXMFCONFIG", job_dir.join("texmfvar"))
+        .env("XDG_CACHE_HOME", job_dir.join("fcache"))
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Own process group so timeout/cancel can SIGKILL the whole tree.
+        .process_group(0);
+
+    tokio::process::Command::from(std_cmd)
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+
+/// Make the job directory exclusively owned by the unprivileged compiler user.
+async fn prepare_unprivileged(job_dir: &Path, uid: u32, gid: u32) -> Result<(), String> {
+    let dir = job_dir.to_string_lossy().to_string();
+    let st = tokio::process::Command::new("/usr/bin/chown")
+        .args(["-R", &format!("{uid}:{gid}"), &dir])
+        .status()
+        .await
+        .map_err(|e| format!("chown spawn: {e}"))?;
+    if !st.success() {
+        return Err("chown -R failed".into());
+    }
+    let st = tokio::process::Command::new("/usr/bin/chmod")
+        .args(["-R", "u=rwX,go=", &dir])
+        .status()
+        .await
+        .map_err(|e| format!("chmod spawn: {e}"))?;
+    if !st.success() {
+        return Err("chmod -R failed".into());
+    }
+    Ok(())
+}
+
+/// Kill the child's entire process group (the child is its group leader).
+fn kill_group(child: &tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        // pgid == pid because the child was spawned with process_group(0).
+        unsafe {
+            libc::killpg(pid as i32, libc::SIGKILL);
+        }
+    }
+}
+
+/// Supervise a running compiler: wait for exit, enforce the timeout, and
+/// poll for cancellation. Returns the outcome plus captured output.
+async fn supervise(
+    pool: &PgPool,
+    build_id: Uuid,
+    child: &mut tokio::process::Child,
+    out_reader: tokio::task::JoinHandle<Vec<u8>>,
+    err_reader: tokio::task::JoinHandle<Vec<u8>>,
+) -> Result<(Outcome, Vec<u8>, Vec<u8>), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(BUILD_TIMEOUT_SECS);
+    let mut tick = tokio::time::interval(Duration::from_millis(CANCEL_POLL_MS));
+
+    let outcome = loop {
+        tokio::select! {
+            res = child.wait() => {
+                match res {
+                    Ok(status) => break Outcome::Exited(status),
+                    Err(e) => return Err(format!("wait on compiler: {e}")),
+                }
+            }
+            _ = tick.tick() => {
+                match is_cancel_requested(pool, build_id).await {
+                    Ok(true) => {
+                        println!("build {build_id}: cancel requested; killing process group");
+                        kill_group(child);
+                        let _ = child.wait().await;
+                        break Outcome::CancelRequested;
+                    }
+                    Ok(false) => {}
+                    Err(e) => eprintln!("build {build_id}: cancel check failed: {e}"),
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                println!("build {build_id}: timed out; killing process group");
+                kill_group(child);
+                let _ = child.wait().await;
+                break Outcome::TimedOut;
+            }
+        }
+    };
+
+    let stdout = out_reader.await.unwrap_or_default();
+    let stderr = err_reader.await.unwrap_or_default();
+    Ok((outcome, stdout, stderr))
+}
+
+async fn is_cancel_requested(pool: &PgPool, build_id: Uuid) -> Result<bool, String> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT status FROM builds WHERE id = $1")
+        .bind(build_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| format!("cancel check: {e}"))?;
+    Ok(matches!(row, Some((s,)) if s == "CANCEL_REQUESTED"))
+}
+
+/// Read a piped stream to completion, keeping at most STREAM_CAP_BYTES.
+/// Continues draining past the cap so the child never blocks on a full pipe.
+async fn read_capped<R>(pipe: Option<R>) -> Vec<u8>
+where
+    R: AsyncReadExt + Unpin,
+{
+    let mut reader = match pipe {
+        Some(r) => r,
+        None => return Vec::new(),
+    };
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let room = STREAM_CAP_BYTES.saturating_sub(buf.len());
+                if room > 0 {
+                    buf.extend_from_slice(&chunk[..n.min(room)]);
+                }
+                // else: drain without storing
+            }
+        }
+    }
+    buf
+}
+
+/// Keep the trailing `max` bytes of a log (compiler errors surface at the end).
+fn tail_bytes(log: &str, max: usize) -> String {
+    if log.len() <= max {
+        return log.to_string();
+    }
+    let cut = log.len() - max;
+    // Avoid splitting a UTF-8 code point.
+    let mut start = cut;
+    while start < log.len() && !log.is_char_boundary(start) {
+        start += 1;
+    }
+    format!(
+        "[thotex-worker: log truncated, showing last {max} bytes]\n…{}",
+        &log[start..]
+    )
+}
+
+fn append_note(mut log: String, note: &str) -> String {
+    if !log.is_empty() && !log.ends_with('\n') {
+        log.push('\n');
+    }
+    log.push_str(note);
+    log.push('\n');
+    tail_bytes(&log, LOG_TAIL_BYTES)
+}
+
+/// Detect `! LaTeX Error: File `foo.sty' not found.` in the log and return the
+/// missing package name. No regex dependency: a targeted line scan is enough.
+fn missing_package(log: &str) -> Option<String> {
+    for line in log.lines() {
+        let line = line.trim();
+        // NB: `let ... else continue`, NOT `?` — a non-matching line must not
+        // abort the scan of the remaining lines.
+        let Some(rest) = line.strip_prefix("! LaTeX Error: File `") else {
+            continue;
+        };
+        let Some(name) = rest.strip_suffix("' not found.") else {
+            continue;
+        };
+        if name.ends_with(".sty") || name.ends_with(".cls") {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+async fn finish_terminal(
+    pool: &PgPool,
+    build_id: Uuid,
+    status: &str,
+    error_code: Option<&str>,
+    log: String,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE builds SET status = $1, error_code = $2, log = $3, completed_at = now() WHERE id = $4",
+    )
+    .bind(status)
+    .bind(error_code)
+    .bind(&log)
+    .bind(build_id)
+    .execute(pool)
+    .await
+    .map_err(|e| format!("mark {status}: {e}"))?;
+    println!("build {build_id}: {status}");
+    Ok(())
+}
+
+async fn finish_failed(
+    pool: &PgPool,
+    build_id: Uuid,
+    error_code: &str,
+    message: String,
+    log: String,
+) -> Result<(), String> {
+    eprintln!("build {build_id}: FAILED ({error_code}): {message}");
+    let log = append_note(log, &format!("thotex-worker: {message}"));
+    finish_terminal(pool, build_id, "FAILED", Some(error_code), log).await
+}
+
+async fn finish_cancelled(pool: &PgPool, build_id: Uuid, log: String) -> Result<(), String> {
+    finish_terminal(pool, build_id, "CANCELLED", None, log).await
+}
+
+/// Remove the job's scratch directory. Artifacts were already copied out.
+async fn cleanup(job_dir: &Path) {
+    if let Err(e) = tokio::fs::remove_dir_all(job_dir).await {
+        eprintln!("cleanup {}: {e}", job_dir.display());
+    }
+}

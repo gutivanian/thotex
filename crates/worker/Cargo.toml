@@ -1,0 +1,19 @@
+[package]
+name = "thotex-worker"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "thotex-worker"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "fs"] }
+# runtime-checked queries only (no query! macros) -> no DATABASE_URL needed at compile time
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio-rustls", "chrono", "uuid"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+hex = "0.4"
+libc = "0.2"
+thotex-common = { path = "../common" }
