@@ -60,7 +60,9 @@
 	function activate(item: MenuItem, idx: number) {
 		if (item.kind === 'separator' || item.kind === 'heading' || item.disabled) return;
 		if (item.submenu) {
-			subOpen = subOpen === idx ? null : idx;
+			// Open, never toggle: hovering already opened it, so a toggling
+			// click would close the submenu the user is reaching for.
+			subOpen = idx;
 			return;
 		}
 		setOpen(false);

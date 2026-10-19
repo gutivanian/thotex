@@ -324,7 +324,10 @@
 	// Adopt externally supplied content (file switch / reload) without
 	// clobbering in-progress typing: only dispatch when it differs from
 	// what the editor already shows.
+	// Never while bound to a shared (Yjs) document: it is the source of truth,
+	// and an adopted copy would be merged into it, duplicating the text.
 	$effect(() => {
+		if (extraExtensions.length > 0) return;
 		if (view && content !== appliedContent) {
 			view.dispatch({
 				changes: { from: 0, to: view.state.doc.length, insert: content }

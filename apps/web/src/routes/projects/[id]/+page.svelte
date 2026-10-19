@@ -196,7 +196,7 @@
 		teardownCollab();
 		// Reload the file so the local buffer matches the stored copy again.
 		if (activePath) await reloadFile(activePath);
-		editorKey += 1;
+		if (!collabOn) editorKey += 1;
 	}
 
 	// ---- layout / panels ----
@@ -430,6 +430,9 @@
 	async function reloadFile(path: string) {
 		try {
 			const f = await getFileVersioned(projectId, path);
+			// Live editing was (re)enabled while this request was in flight:
+			// the shared document owns the text now.
+			if (collabOn && activePath === path) return;
 			buffers[path] = { content: f.content, saved: f.content, version: f.updated_at };
 		} catch (e) {
 			fail(`Could not reload ${path}`, e);
@@ -617,10 +620,12 @@
 				continue;
 			}
 			try {
-				const text = await f.text();
 				// Text that round-trips cleanly goes through the text API (editable,
-				// diffable); everything else (images, PDFs, fonts) is stored as bytes.
-				if (f.size <= 1_048_576 && !text.includes('\u0000') && !text.includes('\uFFFD')) {
+				// diffable); everything else is stored as bytes. Known binary formats
+				// always go as bytes — an all-ASCII PDF would otherwise become "text".
+				const binaryExt = BINARY_EXT.test(f.name);
+				const text = binaryExt ? '' : await f.text();
+				if (!binaryExt && f.size <= 1_048_576 &&!text.includes('\u0000') && !text.includes('\uFFFD')) {
 					await saveFileContent(projectId, path, text);
 				} else {
 					await uploadBinary(projectId, path, f);
@@ -814,6 +819,9 @@
 		cursorCol = col;
 		if (editorView) heading = currentHeading(editorView);
 	}
+
+	/** Formats never stored as editable text, whatever their bytes look like. */
+	const BINARY_EXT = /\.(pdf|png|jpe?g|gif|bmp|webp|tiff?|ico|zip|gz|tgz|7z|rar|ttf|otf|woff2?|eot|mp3|mp4|wav|ogg|webm|docx?|xlsx?|pptx?|odt)$/i;
 
 	// ---- file history ----
 	let versionSel = $state<{ version: FileVersion; previous: FileVersion | null } | null>(null);

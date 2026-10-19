@@ -132,9 +132,12 @@ async fn invite(
         ));
     }
 
-    sqlx::query(
+    // Re-inviting must not silently change an existing member's role (e.g.
+    // demote an editor because the form still said "Can view"); role changes
+    // go through PATCH /members/{user_id}.
+    let res = sqlx::query(
         "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, $3)
-         ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role",
+         ON CONFLICT (project_id, user_id) DO NOTHING",
     )
     .bind(project_id)
     .bind(user_id)
@@ -142,6 +145,12 @@ async fn invite(
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError::conflict(
+            "ALREADY_MEMBER",
+            "this person already has access — change their role in the list instead",
+        ));
+    }
 
     Ok(Json(
         json!({ "data": { "user_id": user_id, "role": role } }),

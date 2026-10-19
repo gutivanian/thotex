@@ -51,13 +51,23 @@
 		{ label: 'Aligned equations', hint: 'align', onSelect: run((v) => insertSnippet(v, SNIPPETS.align)) }
 	];
 
-	const moreItems: MenuItem[] = [
+	// Everything the narrow-width breakpoints can hide stays reachable here.
+	const moreItems = $derived<MenuItem[]>([
+		{ label: 'Link', icon: 'link', onSelect: run((v) => insertSnippet(v, SNIPPETS.link)) },
+		{ label: 'Cross reference', icon: 'at', onSelect: run((v) => insertSnippet(v, SNIPPETS.ref)) },
+		{ label: 'Citation', icon: 'quote', onSelect: run((v) => insertSnippet(v, SNIPPETS.cite)) },
+		{ label: 'Figure', icon: 'image', onSelect: run((v) => insertSnippet(v, SNIPPETS.figure)) },
+		{ label: 'Table', icon: 'table', onSelect: run((v) => insertSnippet(v, SNIPPETS.table)) },
+		{ label: 'Bulleted list', icon: 'list', onSelect: run((v) => insertList(v, 'itemize')) },
+		{ label: 'Numbered list', icon: 'list-ordered', onSelect: run((v) => insertList(v, 'enumerate')) },
+		{ kind: 'separator' },
 		{ label: 'Footnote', onSelect: run((v) => insertSnippet(v, SNIPPETS.footnote)) },
 		{ label: 'Abstract', onSelect: run((v) => insertSnippet(v, SNIPPETS.abstract)) },
 		{ label: 'Title block', onSelect: run((v) => insertSnippet(v, SNIPPETS.title)) },
 		{ kind: 'separator' },
+		...(onComment ? [{ label: 'Add comment', icon: 'quote' as const, onSelect: () => onComment?.() }] : []),
 		{ label: 'Toggle comment', shortcut: 'Ctrl+/', onSelect: run(toggleComment) }
-	];
+	]);
 
 	$effect(() => {
 		if (!symbolsOpen) return;
@@ -210,17 +220,19 @@
 		background: var(--c-primary-soft);
 		color: var(--c-primary-text);
 	}
-	@container (max-width: 560px) {
+	/* Breakpoints follow the real content width (~700px with every group);
+	   hidden actions remain in the More menu. */
+	@container (max-width: 699px) {
 		.opt-3 {
 			display: none;
 		}
 	}
-	@container (max-width: 440px) {
+	@container (max-width: 564px) {
 		.opt-2 {
 			display: none;
 		}
 	}
-	@container (max-width: 400px) {
+	@container (max-width: 424px) {
 		.opt-1 {
 			display: none;
 		}
