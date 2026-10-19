@@ -631,8 +631,20 @@
 
 	// ---- compile flow ----
 
+	/** Set synchronously so a second trigger during the pre-compile save is ignored. */
+	let compileStarting = false;
+
 	async function compile() {
-		if (buildBusy) return;
+		if (buildBusy || compileStarting) return;
+		compileStarting = true;
+		try {
+			await compileNow();
+		} finally {
+			compileStarting = false;
+		}
+	}
+
+	async function compileNow() {
 		clearTimeout(autoCompileTimer);
 		if (dirtyPaths.length > 0 && !collabOn) await saveAll();
 		else if (collabOn && activePath && canWrite && buffers[activePath]) {
@@ -1101,7 +1113,8 @@
 	// ---- global shortcuts ----
 	function onKeydown(e: KeyboardEvent) {
 		const mod = e.ctrlKey || e.metaKey;
-		if (!mod) return;
+		// The editor's own keymap already handled it (Ctrl+Enter / Ctrl+S).
+		if (!mod || e.defaultPrevented) return;
 		const k = e.key.toLowerCase();
 		if (k === 'enter') {
 			e.preventDefault();
