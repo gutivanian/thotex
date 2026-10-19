@@ -21,6 +21,7 @@
 //!   world-readable files and use CPU/RAM beyond the timeout kill. Production
 //!   MUST run builds in containers as a non-root user per docs/SECURITY.md.
 
+mod cloudinary;
 mod job;
 
 use std::collections::HashMap;

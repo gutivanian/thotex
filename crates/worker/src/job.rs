@@ -263,11 +263,34 @@ async fn validate_success(
         .await
         .map_err(|e| format!("store artifact: {e}"))?;
 
+    // Best-effort CDN upload: a failed upload never fails the build; the
+    // local artifact remains the fallback served by the API.
+    let artifact_url: Option<String> = match crate::cloudinary::CloudinaryConfig::from_env() {
+        Some(cfg) => {
+            let public_id = format!("thotex/{}", job.id);
+            match crate::cloudinary::upload_pdf(&cfg, &dest, &public_id).await {
+                Ok(url) => {
+                    println!("build {}: uploaded to CDN", job.id);
+                    Some(url)
+                }
+                Err(e) => {
+                    eprintln!(
+                        "build {}: CDN upload failed (local fallback kept): {e}",
+                        job.id
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+
     sqlx::query(
-        "UPDATE builds SET status = 'SUCCEEDED', artifact_path = $1, log = $2, completed_at = now()
-         WHERE id = $3",
+        "UPDATE builds SET status = 'SUCCEEDED', artifact_path = $1, artifact_url = $2, log = $3, completed_at = now()
+         WHERE id = $4",
     )
     .bind(dest.to_string_lossy().to_string())
+    .bind(&artifact_url)
     .bind(&log)
     .bind(job.id)
     .execute(pool)

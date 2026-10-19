@@ -328,6 +328,8 @@ The selected engine and package environment must be resolved into an immutable b
 > CHECK-enforced), `engine text default 'xelatex'`, `root_file text default
 > 'main.tex'`, `log text default ''` (capped 200 KiB tail), `error_code text`,
 > `artifact_path text` (absolute path under `artifacts/<build_id>/output.pdf`),
+> `artifact_url text` (Cloudinary CDN `secure_url`; NULL when the upload was
+> skipped/failed — the API then serves the local file),
 > `source_hash text` (sha256 over sorted path+content snapshot),
 > `attempts integer default 0` (crash-recovery counter: stuck
 > `PREPARING`/`RUNNING` jobs are requeued once, then `FAILED`/`WORKER_CRASH`),

@@ -1169,7 +1169,7 @@ Deployment is ready for the initial production release when:
 
 ---
 
-## 22. Live dev-VM deployment (2026-10-16, verified)
+## 22. Live dev-VM deployment (2026-10-16, verified; DB moved to Aiven 2026-10-19)
 
 Single-hostname setup on the dev VM (no Docker — operator-accepted). All services bind
 `127.0.0.1`; only the API port is exposed through the Cloudflare tunnel.
@@ -1177,10 +1177,23 @@ Single-hostname setup on the dev VM (no Docker — operator-accepted). All servi
 | Component | Bind | Notes |
 |---|---|---|
 | `thotex-api` | `127.0.0.1:3001` | Serves the static frontend at `/`, API at `/api/*`, WS proxy at `/collab` |
-| `thotex-worker` | — (polls PG) | Serial compiler worker |
+| `thotex-worker` | — (polls PG) | Serial compiler worker; uploads PDFs to Cloudinary CDN |
 | `services/collab` (Hocuspocus) | `127.0.0.1:1234` | Reached publicly only via the API's `/collab` WS proxy |
-| PostgreSQL 16 | `127.0.0.1:5432` | Data dir `/home/hatch/pgsql-thotex/data` |
+| Aiven Postgres (managed) | via `127.0.0.1:15433` | `thotex-pg-forwarder` tunnels to Aiven through the egress proxy |
+| `thotex-supervisor` | — (daemon) | Refreshes egress-proxy password, supervises the pg-forwarder |
 | Frontend | served by API | `apps/web/build` (adapter-static), `THOTEX_WEB_DIR` override |
+
+Database: Aiven Postgres `thotex-thotex.d.aivencloud.com:17640/defaultdb` (since
+2026-10-19; previously local PG 16 on :5432). Services read `DATABASE_URL` from
+`/home/hatch/.config/thotex/aiven.env` (mode 600); the forwarder listens on
+`127.0.0.1:15433`. TLS is `sslmode=require` (encrypted end-to-end; hostname
+verification impossible through the local forwarder).
+
+Artifacts: worker keeps the local copy under `artifacts/<build_id>/output.pdf` and
+(best-effort) uploads to Cloudinary (`CLOUDINARY_URL` in
+`/home/hatch/.config/thotex/cloudinary.env`, mode 600); `builds.artifact_url`
+holds the CDN `secure_url`. The API's `GET /builds/{id}/artifact` redirects (302)
+to the CDN URL when present, else serves the local file.
 
 Public ingress: `https://thotex.gutivanian.id` → Cloudflare tunnel (dashboard-managed
 public hostname) → `localhost:3001`. Verified 2026-10-16: `/` returns the app HTML,
@@ -1189,17 +1202,23 @@ tokens while rejecting garbage tokens.
 
 Manual process management (NOT supervised — dies on VM reboot; restart in this order):
 ```bash
-# 1. PostgreSQL first (if down): per /home/hatch/pgsql-thotex/RESTART.txt
-# 2. API + worker
+# 1. Supervisor (starts pg-forwarder on :15433)
+/home/hatch/bin/thotex-supervisor > /dev/null 2>&1 & echo $! > /home/hatch/workspace/thotex/.supervisor.pid
+# 2. API + worker (need DATABASE_URL; worker also needs CLOUDINARY_URL)
 cd /home/hatch/workspace/thotex
+set -a; . /home/hatch/.config/thotex/aiven.env; set +a
 ./target/debug/thotex-api > .api.log 2>&1 & echo $! > .api.pid
+set -a; . /home/hatch/.config/thotex/cloudinary.env; set +a
 ./target/debug/thotex-worker > .worker.log 2>&1 & echo $! > .worker.pid
-# 3. collab service
+# 3. collab service (needs DATABASE_URL)
 cd services/collab && ./node_modules/.bin/tsx src/index.ts > .collab.log 2>&1 & echo $! > .collab.pid
 ```
 CORS allows `http://127.0.0.1:5173` (local dev) and `https://thotex.gutivanian.id`.
 The frontend uses same-origin API/WS URLs in production builds (`VITE_API_URL` /
 `VITE_COLLAB_URL` unset) and localhost defaults under `vite dev`.
+
+Auto-recovery: `/home/hatch/bin/thotex-recover` (cron `@reboot` + `*/5`) ensures the
+supervisor, API, worker, and collab are running; idempotent, flock-guarded.
 
 ### 22.1 Reboot recovery notes (learned 2026-10-17)
 

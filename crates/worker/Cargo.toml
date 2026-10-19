@@ -14,6 +14,10 @@ sqlx = { version = "0.8", default-features = false, features = ["postgres", "run
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
+sha1 = "0.10"
 hex = "0.4"
 libc = "0.2"
+# HTTP client for Cloudinary artifact uploads (multipart POST). Well-maintained,
+# MIT/Apache-2.0. No existing HTTP client in the worker; required for CDN uploads.
+reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls"] }
 thotex-common = { path = "../common" }

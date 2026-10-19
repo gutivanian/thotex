@@ -69,6 +69,7 @@ type BuildRow = (
     Option<DateTime<Utc>>, // started_at
     Option<DateTime<Utc>>, // completed_at
     Option<String>,        // artifact_path
+    Option<String>,        // artifact_url (Cloudinary CDN; None = serve local)
 );
 
 /// Fetch a build only if the caller owns its project.
@@ -80,7 +81,7 @@ async fn owned_build(
 ) -> Result<BuildRow, ApiError> {
     let row: Option<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
-                b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path
+                b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url
          FROM builds b
          JOIN projects p ON p.id = b.project_id
          WHERE b.id = $1 AND p.owner_id = $2",
@@ -200,7 +201,7 @@ async fn list_builds(
 
     let rows: Vec<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
-                b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path
+                b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url
          FROM builds b
          WHERE b.project_id = $1
          ORDER BY b.created_at DESC",
@@ -220,6 +221,16 @@ async fn get_artifact(
     Path(build_id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
     let row = owned_build(&state, auth.user_id, build_id).await?;
+
+    // CDN first: if the worker uploaded the artifact to Cloudinary, redirect
+    // there. The URL is worker-generated (never user input); still, only
+    // allow https URLs to avoid open-redirect abuse if the DB value was tampered.
+    if let ("SUCCEEDED", Some(url)) = (&row.2[..], &row.11) {
+        if url.starts_with("https://") {
+            return Ok((StatusCode::FOUND, [(header::LOCATION, url.as_str())]).into_response());
+        }
+        eprintln!("suspicious artifact_url for build {build_id}; falling back to local");
+    }
 
     let artifact_path = match (&row.2[..], &row.10) {
         ("SUCCEEDED", Some(p)) => p.clone(),
