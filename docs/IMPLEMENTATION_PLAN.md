@@ -337,11 +337,11 @@ carried to Phase 2.
 ## 2.1 Editor integration — basics `VERIFIED`
 
 - [x] Integrate CodeMirror 6. → `LatexEditor.svelte` with mount/destroy lifecycle.
-- [ ] Configure LaTeX syntax highlighting. → `NOT_STARTED` (plain text editing verified; highlighting not confirmed).
+- [x] Configure LaTeX syntax highlighting. → `codemirror-lang-latex` + Carmine-token highlight style, autocomplete, folding, optional linting (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
 - [x] Add line numbers and source navigation. → Line numbers present.
-- [ ] Implement search and replace. → `NOT_STARTED`.
-- [ ] Implement editor keyboard shortcuts. → `NOT_STARTED` (except Ctrl+S save).
-- [ ] Support opening multiple project files. → Single active file per editor view; multi-file via file explorer selection.
+- [x] Implement search and replace. → In-file find/replace (`@codemirror/search`) and project-wide search panel (case / regex / whole word) (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
+- [x] Implement editor keyboard shortcuts. → Ctrl+Enter compile, Ctrl+S, Ctrl+B/I, Ctrl+/, Ctrl+Shift+F/M/E; reference in Help → Keyboard shortcuts (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
+- [x] Support opening multiple project files. → Editor tabs with a per-file buffer, so unsaved edits survive tab switches; autosave after 1.2 s idle (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
 - [x] Display synchronization and saving status. → Dirty indicator; "Go live" collab state.
 - [x] Add appropriate error states. → Auth-failure + invalid-path states surfaced.
 
@@ -387,11 +387,11 @@ Acceptance criteria:
 ## 2.4 Editor workspace UI — basics `VERIFIED`
 
 - [x] Implement the file explorer. → `FileTree.svelte` + `NewFileDialog.svelte`.
-- [ ] Implement editor tabs. → `NOT_STARTED` (single active file).
-- [ ] Implement resizable editor and side panels. → `NOT_STARTED` (fixed layout).
+- [x] Implement editor tabs. → Tab strip with dirty dots and close buttons (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
+- [x] Implement resizable editor and side panels. → Pointer + keyboard splitters; widths persisted per browser; Split / Editor only / PDF only / Focus mode (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
 - [ ] Display collaborator presence. → `NOT_STARTED`.
 - [x] Display file-level errors where available. → Diagnostics panel shows `error_code` + log tail.
-- [ ] Test responsive and keyboard interactions. → `NOT_STARTED`.
+- [ ] Test responsive and keyboard interactions. → Partially: 390 px and 1440 px layouts checked in a headless browser (mock API); no formal keyboard/a11y audit yet.
 
 ### Phase 2 exit gate — PARTIALLY MET
 

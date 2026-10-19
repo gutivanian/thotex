@@ -1,5 +1,10 @@
 <script lang="ts">
 	import '../app.css';
+	import type { Snippet } from 'svelte';
+	import Toasts from '$lib/components/Toasts.svelte';
+
+	let { children }: { children: Snippet } = $props();
 </script>
 
-<slot />
+{@render children()}
+<Toasts />

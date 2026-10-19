@@ -1,80 +1,204 @@
 /*
  * ThoTeX design tokens + global base styles.
- * Semantic tokens (no raw hex in components) — see ui-ux-pro-max skill:
- * color-semantic, spacing-scale, focus-states, press-feedback, reduced-motion.
+ *
+ * Colour system: Carmine "studio" trio palette (OKLCH, WCAG 2 + APCA verified).
+ *   light — text #1a1519 · background #f7f2f6 · primary #b772b6 · secondary #9d62a4 · accent #9175db
+ *   dark  — text #f2eaf0 · background #141013 · primary #cc89cb · secondary #b278b8 · accent #a68cef
+ *
+ * Components never use colour literals: everything goes through a --c-* token.
+ * Light is the default; dark applies when <html data-theme="dark">, or when the
+ * OS prefers dark and the user has not picked a theme (data-theme="system").
  */
 
+@import '@fontsource-variable/fraunces/opsz.css';
+@import '@fontsource-variable/geist/index.css';
+@import '@fontsource-variable/geist-mono/index.css';
+
 :root {
-	/* Brand */
-	--color-primary: #2f6fed;
-	--color-primary-hover: #2459c4;
-	--color-primary-active: #1d4cab;
-	--color-on-primary: #ffffff;
+	color-scheme: light;
 
-	/* Surfaces */
-	--color-bg: #ffffff;
-	--color-bg-subtle: #f4f5f7;
-	--color-surface: #ffffff;
-	--color-surface-raised: #fafbfc;
+	/* Neutrals */
+	--c-bg: oklch(0.9661 0.0075 332.12);
+	--c-surface: oklch(0.93 0.0076 332.13);
+	--c-raised: oklch(0.9015 0.0059 333.99);
+	--c-panel: oklch(0.985 0.004 332);
+	--c-fg: oklch(0.2035 0.0111 332.79);
+	--c-muted: oklch(0.5139 0.0107 331.1);
+	--c-border: oklch(0.8658 0.0077 332.14);
+	--c-border-strong: oklch(0.6423 0.0083 332.2);
+	--c-ring: oklch(0.6492 0.125 327.4);
+	--c-scrim: oklch(0.2 0.01 333 / 0.45);
 
-	/* Text (all pairs >= 4.5:1 on white) */
-	--color-text: #1a1a1a;
-	--color-text-muted: #5f6368;
-	--color-text-faint: #767676;
+	/* Primary · magenta */
+	--c-primary: oklch(0.6492 0.125 327.4);
+	--c-primary-solid: oklch(0.5746 0.1242 327.57);
+	--c-primary-fg: oklch(0.9893 0.0067 325.63);
+	--c-primary-hover: oklch(0.5138 0.1255 327.21);
+	--c-primary-text: oklch(0.5586 0.1257 327.09);
+	--c-primary-soft: oklch(0.6492 0.125 327.4 / 0.14);
 
-	/* Borders */
-	--color-border: #d4d7dc;
-	--color-border-strong: #b9bec6;
+	/* Secondary · orchid */
+	--c-secondary: oklch(0.5848 0.1182 323.11);
+	--c-secondary-solid: oklch(0.57 0.117 323.05);
+	--c-secondary-fg: oklch(0.9893 0.0067 325.63);
+	--c-secondary-hover: oklch(0.5099 0.1191 323.12);
+	--c-secondary-text: oklch(0.555 0.1192 323.14);
 
-	/* Status */
-	--color-success-bg: #def7e5;
-	--color-success: #0a6b2d;
-	--color-danger-bg: #fde2e2;
-	--color-danger: #b00020;
-	--color-warning: #b26a00;
-	--color-info-bg: #e3ecff;
-	--color-info: #1a56db;
-	--color-notice-bg: #f6f8ff;
-	--color-notice-border: #d5e0ff;
+	/* Accent · violet */
+	--c-accent: oklch(0.6337 0.1502 294.36);
+	--c-accent-solid: oklch(0.5739 0.1499 294.07);
+	--c-accent-fg: oklch(0.99 0.0054 297.73);
+	--c-accent-hover: oklch(0.5138 0.1496 294.16);
+	--c-accent-text: oklch(0.5544 0.1494 294.53);
+	--c-accent-soft: oklch(0.6337 0.1502 294.36 / 0.16);
 
-	/* Focus */
-	--color-focus-ring: #2f6fed;
+	/* Status (text/icon on the matching -soft background) */
+	--c-success: oklch(0.4946 0.1361 150.03);
+	--c-success-soft: oklch(0.9182 0.0151 151.76);
+	--c-warning: oklch(0.5197 0.1096 75.06);
+	--c-warning-soft: oklch(0.9311 0.0212 56.12);
+	--c-error: oklch(0.5233 0.1896 26.84);
+	--c-error-soft: oklch(0.9117 0.0311 15.28);
+	--c-info: oklch(0.504 0.1281 245.46);
+	--c-info-soft: oklch(0.9144 0.0192 263);
 
-	/* Code / build log */
-	--color-code-bg: #1e1e1e;
-	--color-code-text: #e8e8e8;
+	/* PDF canvas backdrop */
+	--c-pdf-bg: oklch(0.88 0.008 332);
+
+	/* Type */
+	--font-display: 'Fraunces Variable', 'Iowan Old Style', Georgia, serif;
+	--font-sans: 'Geist Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--font-mono: 'Geist Mono Variable', ui-monospace, 'SFMono-Regular', Consolas, monospace;
 
 	/* Spacing (4px base) */
 	--space-1: 0.25rem;
 	--space-2: 0.5rem;
 	--space-3: 0.75rem;
 	--space-4: 1rem;
+	--space-5: 1.25rem;
 	--space-6: 1.5rem;
 	--space-8: 2rem;
+	--space-12: 3rem;
 
 	/* Radius */
 	--radius-sm: 4px;
 	--radius-md: 6px;
-	--radius-lg: 8px;
-	--radius-xl: 10px;
+	--radius-lg: 10px;
+	--radius-xl: 14px;
 	--radius-full: 999px;
 
-	/* Elevation (consistent scale) */
-	--shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
-	--shadow-md: 0 4px 16px rgba(16, 24, 40, 0.08);
-	--shadow-lg: 0 8px 30px rgba(16, 24, 40, 0.16);
+	/* Elevation */
+	--shadow-sm: 0 1px 2px oklch(0.2 0.02 330 / 0.06);
+	--shadow-md: 0 6px 20px oklch(0.2 0.02 330 / 0.1);
+	--shadow-lg: 0 18px 48px oklch(0.2 0.02 330 / 0.18);
 
 	/* Z-index scale */
-	--z-tabs: 20;
+	--z-sticky: 20;
+	--z-menu: 40;
 	--z-dialog: 50;
+	--z-toast: 60;
 
 	/* Motion */
-	--duration-fast: 150ms;
+	--duration-fast: 120ms;
 	--duration-base: 200ms;
 	--ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+	/* Editor chrome sizes */
+	--topbar-h: 48px;
+	--rail-w: 48px;
+	--toolbar-h: 40px;
 }
 
-/* Base */
+/* Dark tokens, shared by the explicit choice and the OS preference. */
+:root[data-theme='dark'] {
+	color-scheme: dark;
+	--c-bg: oklch(0.1793 0.0089 334.69);
+	--c-surface: oklch(0.215 0.0085 334.53);
+	--c-raised: oklch(0.245 0.0082 334.43);
+	--c-panel: oklch(0.198 0.0087 334.6);
+	--c-fg: oklch(0.945 0.0117 334.08);
+	--c-muted: oklch(0.774 0.0105 335.53);
+	--c-border: oklch(0.2794 0.0091 340.96);
+	--c-border-strong: oklch(0.5728 0.0105 331.07);
+	--c-ring: oklch(0.7194 0.1191 327.23);
+	--c-scrim: oklch(0.05 0.01 333 / 0.6);
+	--c-primary: oklch(0.7194 0.1191 327.23);
+	--c-primary-solid: oklch(0.7741 0.1191 327.14);
+	--c-primary-fg: oklch(0.1994 0.0298 326.62);
+	--c-primary-hover: oklch(0.8341 0.1189 327.06);
+	--c-primary-text: oklch(0.7803 0.1189 327.13);
+	--c-primary-soft: oklch(0.7194 0.1191 327.23 / 0.16);
+	--c-secondary: oklch(0.6545 0.1129 323.48);
+	--c-secondary-solid: oklch(0.5695 0.1124 323.44);
+	--c-secondary-fg: oklch(0.9893 0.0067 325.63);
+	--c-secondary-hover: oklch(0.5109 0.1126 323.45);
+	--c-secondary-text: oklch(0.7794 0.1141 323.54);
+	--c-accent: oklch(0.704 0.1431 294.53);
+	--c-accent-solid: oklch(0.7679 0.1322 294.45);
+	--c-accent-fg: oklch(0.1994 0.03 295.81);
+	--c-accent-hover: oklch(0.8281 0.0953 294.34);
+	--c-accent-text: oklch(0.775 0.1278 294.46);
+	--c-accent-soft: oklch(0.704 0.1431 294.53 / 0.18);
+	--c-success: oklch(0.7651 0.1504 150.05);
+	--c-success-soft: oklch(0.2673 0.0226 150.07);
+	--c-warning: oklch(0.7862 0.1499 75.59);
+	--c-warning-soft: oklch(0.2871 0.0296 57.49);
+	--c-error: oklch(0.7897 0.1216 26.88);
+	--c-error-soft: oklch(0.2595 0.0429 20.42);
+	--c-info: oklch(0.7737 0.1235 245.24);
+	--c-info-soft: oklch(0.2629 0.0271 259.99);
+	--c-pdf-bg: oklch(0.13 0.008 334);
+	--shadow-sm: 0 1px 2px oklch(0 0 0 / 0.4);
+	--shadow-md: 0 6px 20px oklch(0 0 0 / 0.45);
+	--shadow-lg: 0 18px 48px oklch(0 0 0 / 0.6);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme='light']):not([data-theme='dark']) {
+		color-scheme: dark;
+		--c-bg: oklch(0.1793 0.0089 334.69);
+		--c-surface: oklch(0.215 0.0085 334.53);
+		--c-raised: oklch(0.245 0.0082 334.43);
+		--c-panel: oklch(0.198 0.0087 334.6);
+		--c-fg: oklch(0.945 0.0117 334.08);
+		--c-muted: oklch(0.774 0.0105 335.53);
+		--c-border: oklch(0.2794 0.0091 340.96);
+		--c-border-strong: oklch(0.5728 0.0105 331.07);
+		--c-ring: oklch(0.7194 0.1191 327.23);
+		--c-scrim: oklch(0.05 0.01 333 / 0.6);
+		--c-primary: oklch(0.7194 0.1191 327.23);
+		--c-primary-solid: oklch(0.7741 0.1191 327.14);
+		--c-primary-fg: oklch(0.1994 0.0298 326.62);
+		--c-primary-hover: oklch(0.8341 0.1189 327.06);
+		--c-primary-text: oklch(0.7803 0.1189 327.13);
+		--c-primary-soft: oklch(0.7194 0.1191 327.23 / 0.16);
+		--c-secondary: oklch(0.6545 0.1129 323.48);
+		--c-secondary-solid: oklch(0.5695 0.1124 323.44);
+		--c-secondary-fg: oklch(0.9893 0.0067 325.63);
+		--c-secondary-hover: oklch(0.5109 0.1126 323.45);
+		--c-secondary-text: oklch(0.7794 0.1141 323.54);
+		--c-accent: oklch(0.704 0.1431 294.53);
+		--c-accent-solid: oklch(0.7679 0.1322 294.45);
+		--c-accent-fg: oklch(0.1994 0.03 295.81);
+		--c-accent-hover: oklch(0.8281 0.0953 294.34);
+		--c-accent-text: oklch(0.775 0.1278 294.46);
+		--c-accent-soft: oklch(0.704 0.1431 294.53 / 0.18);
+		--c-success: oklch(0.7651 0.1504 150.05);
+		--c-success-soft: oklch(0.2673 0.0226 150.07);
+		--c-warning: oklch(0.7862 0.1499 75.59);
+		--c-warning-soft: oklch(0.2871 0.0296 57.49);
+		--c-error: oklch(0.7897 0.1216 26.88);
+		--c-error-soft: oklch(0.2595 0.0429 20.42);
+		--c-info: oklch(0.7737 0.1235 245.24);
+		--c-info-soft: oklch(0.2629 0.0271 259.99);
+		--c-pdf-bg: oklch(0.13 0.008 334);
+		--shadow-sm: 0 1px 2px oklch(0 0 0 / 0.4);
+		--shadow-md: 0 6px 20px oklch(0 0 0 / 0.45);
+		--shadow-lg: 0 18px 48px oklch(0 0 0 / 0.6);
+	}
+}
+
+/* ---------- Base ---------- */
 *,
 *::before,
 *::after {
@@ -83,31 +207,67 @@
 
 html {
 	-webkit-text-size-adjust: 100%;
+	background: var(--c-bg);
 }
 
 body {
 	margin: 0;
-	font-family:
-		system-ui,
-		-apple-system,
-		'Segoe UI',
-		Roboto,
-		sans-serif;
-	color: var(--color-text);
-	background: var(--color-bg);
+	font-family: var(--font-sans);
+	font-size: 14px;
+	color: var(--c-fg);
+	background: var(--c-bg);
 	line-height: 1.5;
+	-webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+	font-family: var(--font-display);
+	font-optical-sizing: auto;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+	line-height: 1.15;
+}
+
+a {
+	color: var(--c-primary-text);
+}
+
+code,
+kbd,
+pre,
+.mono {
+	font-family: var(--font-mono);
+}
+
+kbd {
+	font-size: 0.75em;
+	padding: 0.05rem 0.35rem;
+	border: 1px solid var(--c-border-strong);
+	border-bottom-width: 2px;
+	border-radius: var(--radius-sm);
+	background: var(--c-panel);
+	color: var(--c-muted);
+}
+
+::selection {
+	background: var(--c-accent-soft);
 }
 
 /* Visible keyboard focus (WCAG 2.4.7) */
 :focus-visible {
-	outline: 2px solid var(--color-focus-ring);
+	outline: 2px solid var(--c-ring);
 	outline-offset: 2px;
 	border-radius: var(--radius-sm);
 }
 
-/* Press feedback + fast tap response on all buttons */
+/* ---------- Buttons (shared) ---------- */
 button {
+	font: inherit;
+	color: inherit;
 	touch-action: manipulation;
+	cursor: pointer;
 	transition:
 		background-color var(--duration-fast) var(--ease-out),
 		border-color var(--duration-fast) var(--ease-out),
@@ -117,15 +277,118 @@ button {
 		opacity var(--duration-fast) var(--ease-out);
 }
 
+button:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
 button:not(:disabled):active {
 	transform: scale(0.97);
 }
 
-/* Form controls: readable size, no iOS auto-zoom */
+.btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--space-2);
+	height: 32px;
+	padding: 0 var(--space-3);
+	border: 1px solid var(--c-border-strong);
+	border-radius: var(--radius-md);
+	background: var(--c-panel);
+	color: var(--c-fg);
+	font-size: 13px;
+	font-weight: 500;
+	white-space: nowrap;
+	text-decoration: none;
+}
+.btn:not(:disabled):hover {
+	background: var(--c-raised);
+}
+.btn.primary {
+	background: var(--c-primary-solid);
+	border-color: var(--c-primary-solid);
+	color: var(--c-primary-fg);
+	font-weight: 600;
+}
+.btn.primary:not(:disabled):hover {
+	background: var(--c-primary-hover);
+	border-color: var(--c-primary-hover);
+}
+.btn.accent {
+	background: var(--c-accent-solid);
+	border-color: var(--c-accent-solid);
+	color: var(--c-accent-fg);
+	font-weight: 600;
+}
+.btn.accent:not(:disabled):hover {
+	background: var(--c-accent-hover);
+	border-color: var(--c-accent-hover);
+}
+.btn.ghost {
+	background: transparent;
+	border-color: transparent;
+}
+.btn.ghost:not(:disabled):hover {
+	background: var(--c-raised);
+}
+.btn.danger {
+	background: var(--c-error);
+	border-color: var(--c-error);
+	color: var(--c-bg);
+	font-weight: 600;
+}
+.btn.lg {
+	height: 40px;
+	padding: 0 var(--space-4);
+	font-size: 14px;
+}
+.icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-md);
+	background: transparent;
+	color: var(--c-muted);
+}
+.icon-btn:not(:disabled):hover {
+	background: var(--c-raised);
+	color: var(--c-fg);
+}
+.icon-btn[aria-pressed='true'],
+.icon-btn.active {
+	background: var(--c-primary-soft);
+	color: var(--c-primary-text);
+}
+
+/* ---------- Form controls ---------- */
 input,
 textarea,
 select {
 	font: inherit;
+	color: inherit;
+}
+.field {
+	display: block;
+	width: 100%;
+	height: 36px;
+	padding: 0 var(--space-3);
+	border: 1px solid var(--c-border-strong);
+	border-radius: var(--radius-md);
+	background: var(--c-panel);
+	color: var(--c-fg);
+}
+.field::placeholder {
+	color: var(--c-muted);
+}
+.field:focus-visible {
+	outline: 2px solid var(--c-ring);
+	outline-offset: 0;
+	border-color: var(--c-ring);
 }
 
 @media (max-width: 768px) {
@@ -136,6 +399,66 @@ select {
 	}
 }
 
+/* ---------- Status pills ---------- */
+.pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	padding: 0.1rem 0.55rem;
+	border-radius: var(--radius-full);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	white-space: nowrap;
+}
+.pill.ok {
+	background: var(--c-success-soft);
+	color: var(--c-success);
+}
+.pill.bad {
+	background: var(--c-error-soft);
+	color: var(--c-error);
+}
+.pill.warn {
+	background: var(--c-warning-soft);
+	color: var(--c-warning);
+}
+.pill.busy {
+	background: var(--c-info-soft);
+	color: var(--c-info);
+}
+.pill.muted {
+	background: var(--c-raised);
+	color: var(--c-muted);
+}
+
+/* Accent underline — Carmine studio's signature emphasis. */
+.ink {
+	text-decoration: underline;
+	text-decoration-color: var(--c-accent);
+	text-decoration-thickness: 0.12em;
+	text-underline-offset: 0.12em;
+	text-decoration-skip-ink: none;
+}
+
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* Thin, themed scrollbars */
+* {
+	scrollbar-width: thin;
+	scrollbar-color: var(--c-border-strong) transparent;
+}
+
 /* Respect reduced motion */
 @media (prefers-reduced-motion: reduce) {
 	*,
@@ -143,5 +466,15 @@ select {
 	*::after {
 		animation-duration: 0.01ms !important;
 		transition-duration: 0.01ms !important;
+	}
+}
+
+@media (pointer: coarse) {
+	.btn {
+		min-height: 40px;
+	}
+	.icon-btn {
+		min-width: 40px;
+		min-height: 40px;
 	}
 }

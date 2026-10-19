@@ -2,15 +2,27 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { clearSession, getEmail } from '$lib/auth';
-	import { ApiError, listProjects, createProject } from '$lib/api';
+	import { ApiError, listProjects, createProject, saveFileContent } from '$lib/api';
 	import type { Project } from '$lib/types';
+	import { TEMPLATES, type ProjectTemplate } from '$lib/templates';
+	import { prefs, cycleTheme } from '$lib/prefs.svelte';
+	import Icon from '$lib/components/Icon.svelte';
+	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
+	import Modal from '$lib/components/Modal.svelte';
 
 	let projects = $state<Project[]>([]);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
+	let query = $state('');
+	let sortKey = $state<'name' | 'created_at'>('created_at');
+	let sortDir = $state<'asc' | 'desc'>('desc');
+	const email = getEmail();
+
+	// New-project dialog
+	let template = $state<ProjectTemplate | null>(null);
 	let newName = $state('');
 	let creating = $state(false);
-	const email = getEmail();
+	let createError = $state<string | null>(null);
 
 	function sessionExpired(e: unknown): boolean {
 		if (e instanceof ApiError && e.status === 401) {
@@ -41,19 +53,29 @@
 		}
 	}
 
+	function startNew(t: ProjectTemplate) {
+		template = t;
+		newName = t.id === 'example' ? 'Example project' : '';
+		createError = null;
+	}
+
 	async function create() {
 		const name = newName.trim();
 		if (!name) {
-			error = 'Project name is required.';
+			createError = 'Project name is required.';
 			return;
 		}
+		if (!template) return;
 		creating = true;
-		error = null;
+		createError = null;
 		try {
 			const p = await createProject(name);
+			for (const [path, content] of Object.entries(template.files)) {
+				await saveFileContent(p.id, path, content);
+			}
 			goto(`/projects/${encodeURIComponent(p.id)}`);
 		} catch (e) {
-			if (!sessionExpired(e)) error = errMsg(e);
+			if (!sessionExpired(e)) createError = errMsg(e);
 		} finally {
 			creating = false;
 		}
@@ -64,155 +86,498 @@
 		goto('/login');
 	}
 
+	function toggleSort(k: typeof sortKey) {
+		if (sortKey === k) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+		else {
+			sortKey = k;
+			sortDir = k === 'name' ? 'asc' : 'desc';
+		}
+	}
+
+	function created(p: Project): string {
+		if (!p.created_at) return '—';
+		const d = new Date(p.created_at);
+		if (Number.isNaN(d.getTime())) return '—';
+		const days = Math.floor((Date.now() - d.getTime()) / 86400000);
+		if (days < 1) return 'Today';
+		if (days < 2) return 'Yesterday';
+		if (days < 30) return `${days} days ago`;
+		return d.toLocaleDateString(undefined, { dateStyle: 'medium' });
+	}
+
+	const visible = $derived.by(() => {
+		const q = query.trim().toLowerCase();
+		const list = q ? projects.filter((p) => p.name.toLowerCase().includes(q)) : [...projects];
+		list.sort((a, b) => {
+			const av = sortKey === 'name' ? a.name.toLowerCase() : (a.created_at ?? '');
+			const bv = sortKey === 'name' ? b.name.toLowerCase() : (b.created_at ?? '');
+			const c = av < bv ? -1 : av > bv ? 1 : 0;
+			return sortDir === 'asc' ? c : -c;
+		});
+		return list;
+	});
+
+	const newItems: MenuItem[] = TEMPLATES.map((t) => ({
+		label: t.label,
+		hint: t.description,
+		icon: t.id === 'blank' ? 'file-plus' : 'sparkle',
+		onSelect: () => startNew(t)
+	}));
+
+	const accountItems: MenuItem[] = [
+		{ kind: 'heading', label: email ?? 'Signed in' },
+		{ label: 'Sign out', icon: 'logout', onSelect: logout }
+	];
+
 	onMount(load);
 </script>
 
 <svelte:head>
-	<title>ThoTeX — Projects</title>
+	<title>Projects — ThoTeX</title>
 </svelte:head>
 
-<main>
-	<header>
-		<h1>ThoTeX</h1>
-		<span class="user">{email}</span>
-		<button onclick={logout}>Sign out</button>
-	</header>
+<div class="shell">
+	<aside class="sidebar">
+		<a class="brand" href="/projects"><span class="mark" aria-hidden="true">T</span><span class="word">ThoTeX</span></a>
+		<Menu items={newItems} label="New project" triggerClass="btn primary lg new-btn">
+			{#snippet trigger()}<Icon name="plus" /> New project{/snippet}
+		</Menu>
+		<nav aria-label="Project lists">
+			<a class="nav-item active" href="/projects" aria-current="page"><Icon name="grid" /> All projects <span class="n">{projects.length}</span></a>
+		</nav>
+		<span class="grow"></span>
+		<div class="side-foot">
+			<button class="btn ghost theme-btn" onclick={cycleTheme} title="Theme: {prefs.theme}">
+				<Icon name={prefs.theme === 'dark' ? 'moon' : prefs.theme === 'light' ? 'sun' : 'monitor'} />
+				<span>Theme: {prefs.theme}</span>
+			</button>
+			<Menu items={accountItems} label="Account" triggerClass="btn ghost account-btn">
+				{#snippet trigger()}
+					<span class="avatar" aria-hidden="true">{(email ?? '?').slice(0, 1).toUpperCase()}</span>
+					<span class="email">{email}</span>
+				{/snippet}
+			</Menu>
+		</div>
+	</aside>
 
-	<section class="panel">
-		<h2>Projects</h2>
+	<main>
+		<header class="page-head">
+			<div>
+				<p class="eyebrow">Your workspace</p>
+				<h1>All <span class="ink">projects</span></h1>
+			</div>
+			<div class="mobile-only">
+				<Menu items={newItems} label="New project" triggerClass="btn primary" align="end">
+					{#snippet trigger()}<Icon name="plus" /> New{/snippet}
+				</Menu>
+				<button class="icon-btn" onclick={cycleTheme} aria-label={`Theme: ${prefs.theme}`} title={`Theme: ${prefs.theme}`}>
+					<Icon name={prefs.theme === 'dark' ? 'moon' : prefs.theme === 'light' ? 'sun' : 'monitor'} />
+				</button>
+				<Menu items={accountItems} label="Account" triggerClass="icon-btn" align="end">
+					{#snippet trigger()}<span class="avatar" aria-hidden="true">{(email ?? '?').slice(0, 1).toUpperCase()}</span>{/snippet}
+				</Menu>
+			</div>
+		</header>
+
+		<div class="search">
+			<Icon name="search" />
+			<input class="field" type="search" bind:value={query} placeholder="Search in all projects…" aria-label="Search projects" />
+		</div>
+
 		{#if loading}
-			<p>Loading…</p>
+			<div class="table skeleton" aria-busy="true">
+				{#each [1, 2, 3, 4] as i (i)}<div class="sk-row"><span></span><span></span></div>{/each}
+			</div>
 		{:else if error}
-			<p class="error">{error}</p>
-			<button onclick={load}>Retry</button>
+			<div class="state">
+				<Icon name="alert-circle" size={28} />
+				<p class="err">{error}</p>
+				<button class="btn" onclick={load}>Retry</button>
+			</div>
 		{:else if projects.length === 0}
-			<p class="hint">No projects yet — create your first one below.</p>
+			<div class="state hero">
+				<h2>Start your first <span class="ink">document</span>.</h2>
+				<p>Create a blank project, or open the example to see math, tables and cross references in action.</p>
+				<div class="row">
+					{#each TEMPLATES as t (t.id)}
+						<button class={`btn lg ${t.id === 'blank' ? 'primary' : ''}`} onclick={() => startNew(t)}>
+							<Icon name={t.id === 'blank' ? 'file-plus' : 'sparkle'} />
+							{t.label}
+						</button>
+					{/each}
+				</div>
+			</div>
 		{:else}
-			<ul>
-				{#each projects as p (p.id)}
-					<li>
-						<a href={`/projects/${encodeURIComponent(p.id)}`}>{p.name}</a>
-					</li>
+			<div class="table" role="table" aria-label="Projects">
+				<div class="tr th" role="row">
+					<button class="sort" role="columnheader" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} onclick={() => toggleSort('name')}>
+						Title {#if sortKey === 'name'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}
+					</button>
+					<button class="sort right" role="columnheader" aria-sort={sortKey === 'created_at' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} onclick={() => toggleSort('created_at')}>
+						Created {#if sortKey === 'created_at'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}
+					</button>
+				</div>
+				{#each visible as p (p.id)}
+					<a class="tr" role="row" href={`/projects/${encodeURIComponent(p.id)}`}>
+						<span class="title" role="cell"><Icon name="file-text" class="ficon" /> {p.name}</span>
+						<span class="date" role="cell">{created(p)}</span>
+					</a>
+				{:else}
+					<p class="none">No projects match “{query}”.</p>
 				{/each}
-			</ul>
+			</div>
+			<p class="count">Showing {visible.length} of {projects.length} project{projects.length === 1 ? '' : 's'}</p>
 		{/if}
-	</section>
+	</main>
+</div>
 
-	<section class="panel">
-		<h2>New project</h2>
-		<form
-			class="inline"
-			onsubmit={(e) => {
-				e.preventDefault();
-				void create();
-			}}
-		>
-			<input type="text" bind:value={newName} placeholder="My thesis" aria-label="Project name" />
-			<button type="submit" disabled={creating}>{creating ? 'Creating…' : 'Create'}</button>
-		</form>
-	</section>
-</main>
+<Modal open={template !== null} title={template?.label ?? 'New project'} onClose={() => (template = null)} width="420px">
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			void create();
+		}}
+	>
+		<label for="pname">Project name</label>
+		<input id="pname" class="field" bind:value={newName} placeholder="My thesis" autocomplete="off" />
+		{#if template}<p class="help">{template.description}.</p>{/if}
+		{#if createError}<p class="err" role="alert">{createError}</p>{/if}
+	</form>
+	{#snippet footer()}
+		<button class="btn" onclick={() => (template = null)}>Cancel</button>
+		<button class="btn primary" disabled={creating} onclick={() => void create()}>{creating ? 'Creating…' : 'Create'}</button>
+	{/snippet}
+</Modal>
 
 <style>
-	main {
-		font-family: system-ui, sans-serif;
-		max-width: 720px;
-		margin: 0 auto;
-		padding: 1rem;
+	.shell {
+		min-height: 100vh;
+		min-height: 100dvh;
+		display: flex;
+		background: var(--c-bg);
 	}
-	@media (min-width: 640px) {
-		main {
-			padding: 1.5rem;
-		}
+	.sidebar {
+		position: sticky;
+		top: 0;
+		flex: none;
+		width: 248px;
+		height: 100vh;
+		height: 100dvh;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
+		padding: var(--space-5) var(--space-4);
+		background: var(--c-surface);
+		border-right: 1px solid var(--c-border);
 	}
-	header {
+	.brand {
 		display: flex;
 		align-items: center;
-		gap: 1rem;
-		margin-bottom: 1.5rem;
+		gap: var(--space-2);
+		text-decoration: none;
+		color: var(--c-fg);
+		padding: 0 var(--space-1);
 	}
-	h1 {
-		margin: 0;
-		font-size: 1.4rem;
+	.mark {
+		display: grid;
+		place-items: center;
+		width: 30px;
+		height: 30px;
+		border-radius: 8px;
+		background: var(--c-primary-solid);
+		color: var(--c-primary-fg);
+		font-family: var(--font-display);
+		font-weight: 700;
+		font-size: 18px;
+		box-shadow: inset 0 -3px 0 var(--c-accent-solid);
 	}
-	.user {
-		margin-left: auto;
-		color: var(--color-text-muted);
-		font-size: 0.85rem;
+	.word {
+		font-family: var(--font-display);
+		font-weight: 600;
+		font-size: 22px;
+		letter-spacing: -0.02em;
 	}
-	.panel {
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-lg);
-		padding: 1rem;
-		margin-bottom: 1rem;
-		background: var(--color-surface);
-		box-shadow: var(--shadow-sm);
+	.sidebar :global(.menu-root) {
+		width: 100%;
 	}
-	h2 {
-		margin: 0 0 0.75rem;
-		font-size: 1.05rem;
+	.sidebar :global(.new-btn) {
+		width: 100%;
 	}
-	ul {
-		list-style: none;
-		padding: 0;
-		margin: 0;
+	nav {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
 	}
-	li {
-		padding: 0.4rem 0;
-		border-bottom: 1px solid var(--color-bg-subtle);
-	}
-	li:last-child {
-		border-bottom: none;
-	}
-	a {
-		color: var(--color-info);
+	.nav-item {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		height: 36px;
+		padding: 0 var(--space-3);
+		border-radius: var(--radius-md);
+		color: var(--c-muted);
 		text-decoration: none;
 		font-weight: 500;
 	}
-	a:hover {
-		text-decoration: underline;
+	.nav-item:hover {
+		background: var(--c-raised);
+		color: var(--c-fg);
 	}
-	.inline {
-		display: flex;
-		gap: 0.5rem;
-		flex-wrap: wrap;
+	.nav-item.active {
+		background: var(--c-primary-soft);
+		color: var(--c-primary-text);
 	}
-	.inline input {
+	.n {
+		margin-left: auto;
+		font-size: 12px;
+	}
+	.grow {
 		flex: 1;
-		min-width: min(200px, 100%);
-		padding: 0.5rem;
-		font-size: 0.95rem;
-		border: 1px solid var(--color-border);
-		border-radius: 6px;
 	}
-	@media (pointer: coarse) {
-		.inline button {
-			min-height: 44px;
+	.side-foot {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding-top: var(--space-3);
+		border-top: 1px solid var(--c-border);
+	}
+	.side-foot :global(.btn) {
+		width: 100%;
+		justify-content: flex-start;
+	}
+	.theme-btn span {
+		text-transform: capitalize;
+	}
+	.side-foot :global(.account-btn) {
+		height: 44px;
+	}
+	.avatar {
+		flex: none;
+		display: grid;
+		place-items: center;
+		width: 28px;
+		height: 28px;
+		border-radius: 50%;
+		background: var(--c-accent-solid);
+		color: var(--c-accent-fg);
+		font-weight: 600;
+	}
+	.email {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		font-size: 12.5px;
+	}
+
+	main {
+		flex: 1;
+		min-width: 0;
+		max-width: 1080px;
+		padding: var(--space-12) var(--space-8) var(--space-8);
+	}
+	.page-head {
+		display: flex;
+		align-items: flex-end;
+		justify-content: space-between;
+		gap: var(--space-4);
+		margin-bottom: var(--space-6);
+	}
+	.eyebrow {
+		margin: 0 0 var(--space-1);
+		font-size: 12px;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--c-muted);
+	}
+	h1 {
+		margin: 0;
+		font-size: clamp(2.2rem, 4vw, 3.2rem);
+		letter-spacing: -0.03em;
+	}
+	.search {
+		position: relative;
+		margin-bottom: var(--space-4);
+		max-width: 560px;
+	}
+	.search :global(.icon) {
+		position: absolute;
+		left: 12px;
+		top: 50%;
+		transform: translateY(-50%);
+		color: var(--c-muted);
+	}
+	.search .field {
+		height: 40px;
+		padding-left: 36px;
+	}
+	.table {
+		border: 1px solid var(--c-border);
+		border-radius: var(--radius-lg);
+		background: var(--c-panel);
+		overflow: hidden;
+	}
+	.tr {
+		display: grid;
+		grid-template-columns: 1fr 160px;
+		align-items: center;
+		gap: var(--space-4);
+		min-height: 48px;
+		padding: 0 var(--space-4);
+		border-top: 1px solid var(--c-border);
+		color: var(--c-fg);
+		text-decoration: none;
+	}
+	.tr.th {
+		min-height: 40px;
+		border-top: none;
+		background: var(--c-surface);
+	}
+	a.tr:hover {
+		background: var(--c-raised);
+	}
+	a.tr:hover .title {
+		color: var(--c-primary-text);
+	}
+	.sort {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 0;
+		border: none;
+		background: none;
+		font-size: 12px;
+		font-weight: 600;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		color: var(--c-muted);
+	}
+	.sort.right,
+	.date {
+		justify-self: end;
+	}
+	.title {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-width: 0;
+		font-weight: 500;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.title :global(.ficon) {
+		color: var(--c-secondary-text);
+	}
+	.date {
+		font-size: 13px;
+		color: var(--c-muted);
+	}
+	.none {
+		margin: 0;
+		padding: var(--space-6);
+		text-align: center;
+		color: var(--c-muted);
+		border-top: 1px solid var(--c-border);
+	}
+	.count {
+		margin: var(--space-3) var(--space-1) 0;
+		font-size: 12px;
+		color: var(--c-muted);
+	}
+	.skeleton .sk-row {
+		display: flex;
+		justify-content: space-between;
+		padding: var(--space-4);
+		border-top: 1px solid var(--c-border);
+	}
+	.skeleton .sk-row:first-child {
+		border-top: none;
+	}
+	.sk-row span {
+		height: 10px;
+		width: 40%;
+		border-radius: 5px;
+		background: var(--c-raised);
+		animation: shimmer 1.2s ease-in-out infinite alternate;
+	}
+	.sk-row span + span {
+		width: 15%;
+	}
+	@keyframes shimmer {
+		to {
+			opacity: 0.45;
 		}
-		li a {
-			display: block;
-			padding: 0.6rem 0;
+	}
+	.state {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--space-3);
+		padding: var(--space-12) var(--space-4);
+		text-align: center;
+		color: var(--c-muted);
+		border: 1px dashed var(--c-border-strong);
+		border-radius: var(--radius-xl);
+	}
+	.state.hero {
+		align-items: flex-start;
+		text-align: left;
+		padding: var(--space-12) var(--space-8);
+		border-style: solid;
+		background: var(--c-panel);
+	}
+	.hero h2 {
+		margin: 0;
+		font-size: clamp(1.8rem, 3.5vw, 2.6rem);
+		color: var(--c-fg);
+		letter-spacing: -0.03em;
+	}
+	.hero p {
+		margin: 0;
+		max-width: 52ch;
+		font-size: 15px;
+	}
+	.row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		margin-top: var(--space-2);
+	}
+	.err {
+		color: var(--c-error);
+	}
+	label {
+		display: block;
+		margin-bottom: var(--space-2);
+		font-size: 13px;
+		font-weight: 500;
+	}
+	.help {
+		margin: var(--space-2) 0 0;
+		font-size: 12px;
+		color: var(--c-muted);
+	}
+	.mobile-only {
+		display: none;
+	}
+
+	@media (max-width: 820px) {
+		.sidebar {
+			display: none;
 		}
-	}
-	button {
-		padding: 0.5rem 1rem;
-		cursor: pointer;
-		border-radius: 6px;
-		border: 1px solid var(--color-border);
-		background: var(--color-surface);
-	}
-	button:not(:disabled):hover {
-		background: var(--color-bg-subtle);
-		border-color: var(--color-border-strong);
-	}
-	button:disabled {
-		opacity: 0.6;
-		cursor: default;
-	}
-	.error {
-		color: var(--color-danger);
-	}
-	.hint {
-		color: var(--color-text-muted);
+		.mobile-only {
+			display: flex;
+			align-items: center;
+			gap: var(--space-1);
+		}
+		main {
+			padding: var(--space-8) var(--space-4) var(--space-6);
+		}
+		.tr {
+			grid-template-columns: 1fr auto;
+		}
+		.state.hero {
+			padding: var(--space-8) var(--space-5);
+		}
 	}
 </style>

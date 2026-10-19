@@ -1,144 +1,416 @@
-<!-- PdfViewer — renders a PDF (object URL or http URL) with PDF.js, with page navigation. -->
+<!--
+	PdfViewer — continuous-scroll PDF.js viewer.
+	Pages render lazily as they scroll into view, at devicePixelRatio for
+	crispness. Zoom supports fit-width, fit-page, and fixed scales. The scroll
+	position is preserved when a new build replaces the document.
+	Parent toolbars drive it through the exported functions and bindable state.
+-->
+<script lang="ts" module>
+	export type ZoomMode = 'fit-width' | 'fit-page' | number;
+</script>
+
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import * as pdfjsLib from 'pdfjs-dist';
-	import type { PDFDocumentProxy } from 'pdfjs-dist';
+	import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+	import Icon from './Icon.svelte';
 
 	pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 	interface Props {
 		/** Object URL (or http URL) of the PDF to render. Null = empty state. */
 		pdfUrl: string | null;
+		/** Invert page colours (dark reading mode). */
+		invert?: boolean;
+		page?: number;
+		pageCount?: number;
+		zoom?: ZoomMode;
+		/** Effective scale after resolving fit modes (for the % label). */
+		scale?: number;
+		/** Rendered while there is no PDF yet. */
+		emptyMessage?: string;
+		busy?: boolean;
 	}
 
-	let { pdfUrl }: Props = $props();
+	let {
+		pdfUrl,
+		invert = false,
+		page = $bindable(1),
+		pageCount = $bindable(0),
+		zoom = $bindable<ZoomMode>('fit-width'),
+		scale = $bindable(1),
+		emptyMessage = 'Compile the project to see the PDF here.',
+		busy = false
+	}: Props = $props();
 
-	let canvas = $state<HTMLCanvasElement | null>(null);
-	let pdfState = $state<'idle' | 'loading' | 'ok' | 'error'>('idle');
+	interface PageInfo {
+		w: number;
+		h: number;
+	}
+
+	let scroller = $state<HTMLDivElement | null>(null);
+	let pages = $state<PageInfo[]>([]);
+	let status = $state<'idle' | 'loading' | 'ok' | 'error'>('idle');
 	let error = $state<string | null>(null);
-	let pageNum = $state(1);
-	let pageCount = $state(0);
 	let doc: PDFDocumentProxy | null = null;
 	let loadToken = 0;
+	let containerW = $state(0);
+	let containerH = $state(0);
+	const canvases: (HTMLCanvasElement | null)[] = [];
+	const rendered = new Map<number, number>(); // page index → scale it was rendered at
+	const tasks = new Map<number, RenderTask>();
+	let observer: IntersectionObserver | undefined;
+	const visible = new Set<number>();
+
+	const GAP = 12;
+	const PAD = 16;
+
+	const effScale = $derived.by(() => {
+		const first = pages[0];
+		if (!first || containerW === 0) return typeof zoom === 'number' ? zoom : 1;
+		if (zoom === 'fit-width') return Math.max(0.25, (containerW - PAD * 2) / first.w);
+		if (zoom === 'fit-page') return Math.max(0.25, Math.min((containerW - PAD * 2) / first.w, (containerH - PAD * 2) / first.h));
+		return zoom;
+	});
+
+	$effect(() => {
+		scale = effScale;
+	});
 
 	$effect(() => {
 		const url = pdfUrl;
+		void load(url);
+	});
+
+	async function load(url: string | null) {
 		const token = ++loadToken;
+		// Remember where the reader was, relative to the document height.
+		const ratio = scroller && scroller.scrollHeight > 0 ? scroller.scrollTop / scroller.scrollHeight : 0;
+		cancelAll();
 		if (!url) {
 			doc = null;
-			pageNum = 1;
+			pages = [];
 			pageCount = 0;
-			pdfState = 'idle';
+			page = 1;
+			status = 'idle';
 			error = null;
 			return;
 		}
-		pdfState = 'loading';
+		status = status === 'ok' ? 'ok' : 'loading';
 		error = null;
-		pdfjsLib
-			.getDocument(url)
-			.promise.then(async (d) => {
-				if (token !== loadToken) return;
-				doc = d;
-				pageCount = d.numPages;
-				pageNum = 1;
-				await render(token);
-			})
-			.catch((e: unknown) => {
-				if (token !== loadToken) return;
-				pdfState = 'error';
-				error = `PDF preview failed: ${e instanceof Error ? e.message : String(e)}`;
-			});
-	});
-
-	async function render(token: number) {
-		if (!doc || !canvas) return;
 		try {
-			const p = await doc.getPage(pageNum);
+			const d = await pdfjsLib.getDocument(url).promise;
+			if (token !== loadToken) {
+				void d.destroy();
+				return;
+			}
+			const infos: PageInfo[] = [];
+			for (let i = 1; i <= d.numPages; i++) {
+				const vp = (await d.getPage(i)).getViewport({ scale: 1 });
+				infos.push({ w: vp.width, h: vp.height });
+			}
 			if (token !== loadToken) return;
-			const viewport = p.getViewport({ scale: 1.4 });
-			canvas.width = Math.floor(viewport.width);
-			canvas.height = Math.floor(viewport.height);
-			const ctx = canvas.getContext('2d');
-			if (!ctx) throw new Error('2d canvas context unavailable');
-			await p.render({ canvasContext: ctx, viewport }).promise;
-			if (token !== loadToken) return;
-			pdfState = 'ok';
+			const old = doc;
+			doc = d;
+			rendered.clear();
+			pages = infos;
+			pageCount = d.numPages;
+			page = Math.min(Math.max(1, page), d.numPages);
+			status = 'ok';
+			await tick();
+			if (scroller) scroller.scrollTop = ratio * scroller.scrollHeight;
+			observe();
+			renderVisible();
+			if (old) void old.destroy();
 		} catch (e: unknown) {
 			if (token !== loadToken) return;
-			pdfState = 'error';
-			error = `PDF render failed: ${e instanceof Error ? e.message : String(e)}`;
+			status = 'error';
+			error = `PDF preview failed: ${e instanceof Error ? e.message : String(e)}`;
 		}
 	}
 
-	function go(delta: number) {
-		const next = pageNum + delta;
-		if (!doc || next < 1 || next > pageCount) return;
-		pageNum = next;
-		pdfState = 'loading';
-		void render(loadToken);
+	function cancelAll() {
+		for (const t of tasks.values()) t.cancel();
+		tasks.clear();
 	}
+
+	function observe() {
+		observer?.disconnect();
+		visible.clear();
+		if (!scroller) return;
+		observer = new IntersectionObserver(
+			(entries) => {
+				for (const e of entries) {
+					const i = Number((e.target as HTMLElement).dataset.index);
+					if (e.isIntersecting) visible.add(i);
+					else visible.delete(i);
+				}
+				renderVisible();
+			},
+			{ root: scroller, rootMargin: '600px 0px' }
+		);
+		scroller.querySelectorAll('.page').forEach((el) => observer?.observe(el));
+	}
+
+	async function renderPage(i: number) {
+		if (!doc) return;
+		const canvas = canvases[i];
+		const s = effScale;
+		if (!canvas || rendered.get(i) === s) return;
+		tasks.get(i)?.cancel();
+		const token = loadToken;
+		try {
+			const p = await doc.getPage(i + 1);
+			const dpr = Math.min(window.devicePixelRatio || 1, 2);
+			const vp = p.getViewport({ scale: s * dpr });
+			const off = document.createElement('canvas');
+			off.width = Math.floor(vp.width);
+			off.height = Math.floor(vp.height);
+			const ctx = off.getContext('2d');
+			if (!ctx) return;
+			const task = p.render({ canvasContext: ctx, viewport: vp });
+			tasks.set(i, task);
+			await task.promise;
+			tasks.delete(i);
+			if (token !== loadToken || effScale !== s) return;
+			// Swap in the finished bitmap in one step (no blank flash on re-render).
+			canvas.width = off.width;
+			canvas.height = off.height;
+			canvas.getContext('2d')?.drawImage(off, 0, 0);
+			rendered.set(i, s);
+		} catch (e: unknown) {
+			if (e instanceof Error && e.name === 'RenderingCancelledException') return;
+		}
+	}
+
+	/** Track page canvases without making them reactive state. */
+	function registerCanvas(node: HTMLCanvasElement, i: number) {
+		canvases[i] = node;
+		return {
+			destroy() {
+				if (canvases[i] === node) canvases[i] = null;
+			}
+		};
+	}
+
+	function renderVisible() {
+		for (const i of visible) void renderPage(i);
+	}
+
+	// Re-render visible pages when the effective scale changes.
+	let scaleTimer: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => {
+		void effScale;
+		clearTimeout(scaleTimer);
+		scaleTimer = setTimeout(renderVisible, 80);
+	});
+
+	function onScroll() {
+		if (!scroller || pages.length === 0) return;
+		const mid = scroller.scrollTop + scroller.clientHeight / 3;
+		let y = PAD;
+		for (let i = 0; i < pages.length; i++) {
+			const h = pages[i].h * effScale;
+			if (mid < y + h + GAP) {
+				if (page !== i + 1) page = i + 1;
+				return;
+			}
+			y += h + GAP;
+		}
+	}
+
+	export function goToPage(n: number) {
+		if (!scroller || pages.length === 0) return;
+		const target = Math.min(Math.max(1, Math.round(n)), pages.length);
+		let y = PAD;
+		for (let i = 0; i < target - 1; i++) y += pages[i].h * effScale + GAP;
+		scroller.scrollTo({ top: y - PAD / 2 });
+		page = target;
+	}
+
+	const STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+
+	export function zoomIn() {
+		const s = effScale;
+		zoom = STEPS.find((x) => x > s + 0.01) ?? 3;
+	}
+
+	export function zoomOut() {
+		const s = effScale;
+		zoom = [...STEPS].reverse().find((x) => x < s - 0.01) ?? 0.5;
+	}
+
+	function onWheel(e: WheelEvent) {
+		if (!e.ctrlKey && !e.metaKey) return;
+		e.preventDefault();
+		if (e.deltaY < 0) zoomIn();
+		else zoomOut();
+	}
+
+	onMount(() => {
+		if (!scroller) return;
+		const ro = new ResizeObserver(([entry]) => {
+			containerW = entry.contentRect.width;
+			containerH = entry.contentRect.height;
+		});
+		ro.observe(scroller);
+		return () => ro.disconnect();
+	});
 
 	onDestroy(() => {
 		loadToken++;
+		cancelAll();
+		observer?.disconnect();
 		if (doc) void doc.destroy();
 	});
 </script>
 
-<div class="viewer">
-	{#if pdfState === 'idle'}
-		<p class="hint">No PDF yet — compile the project to render a preview here.</p>
-	{:else if pdfState === 'loading'}
-		<p class="hint">Loading PDF…</p>
-	{:else if pdfState === 'error'}
-		<p class="error">{error}</p>
-	{/if}
-	<canvas bind:this={canvas} class="pdf" hidden={pdfState !== 'ok'}></canvas>
-	{#if pdfState === 'ok' && pageCount > 1}
-		<div class="pager">
-			<button onclick={() => go(-1)} disabled={pageNum <= 1} aria-label="Previous page">‹</button>
-			<span class="mono">page {pageNum} / {pageCount}</span>
-			<button onclick={() => go(1)} disabled={pageNum >= pageCount} aria-label="Next page">›</button>
-		</div>
+<div class="viewer" class:invert>
+	<div class="scroller" bind:this={scroller} onscroll={onScroll} onwheel={onWheel} tabindex="-1">
+		{#if status === 'ok'}
+			<div class="pages" style:padding={`${PAD}px`} style:gap={`${GAP}px`}>
+				{#each pages as p, i (i)}
+					<div class="page" data-index={i} style:width={`${p.w * effScale}px`} style:height={`${p.h * effScale}px`}>
+						<canvas use:registerCanvas={i} aria-label={`Page ${i + 1}`}></canvas>
+					</div>
+				{/each}
+			</div>
+		{:else}
+			<div class="placeholder">
+				{#if status === 'loading'}
+					<div class="spinner" aria-hidden="true"></div>
+					<p>Loading PDF…</p>
+				{:else if status === 'error'}
+					<Icon name="alert-circle" size={28} />
+					<p class="error">{error}</p>
+				{:else}
+					<div class="sheet" aria-hidden="true">
+						<span></span><span></span><span></span><span class="short"></span>
+					</div>
+					<p>{busy ? 'Compiling…' : emptyMessage}</p>
+				{/if}
+			</div>
+		{/if}
+	</div>
+	{#if busy && status === 'ok'}
+		<div class="busy-bar" aria-hidden="true"></div>
 	{/if}
 </div>
 
 <style>
 	.viewer {
+		position: relative;
+		height: 100%;
+		min-height: 0;
+		background: var(--c-pdf-bg);
+	}
+	.scroller {
+		height: 100%;
+		overflow: auto;
+		outline: none;
+	}
+	.pages {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		align-items: center;
+		width: max-content;
+		min-width: 100%;
 	}
-	.hint {
-		color: var(--color-text-muted);
-		font-size: 0.85rem;
+	.page {
+		flex: none;
+		background: white;
+		box-shadow: var(--shadow-md);
+		border-radius: 2px;
+		overflow: hidden;
+	}
+	.page canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+	}
+	.invert .page {
+		filter: invert(0.92) hue-rotate(180deg);
+	}
+	.placeholder {
+		height: 100%;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: var(--space-3);
+		padding: var(--space-6);
+		text-align: center;
+		color: var(--c-muted);
+	}
+	.placeholder p {
+		margin: 0;
+		max-width: 32ch;
 	}
 	.error {
-		color: var(--color-danger);
-		font-size: 0.85rem;
+		color: var(--c-error);
 	}
-	canvas.pdf {
-		max-width: 100%;
-		border: 1px solid var(--color-border);
-		border-radius: 4px;
-		background: var(--color-surface);
-	}
-	.pager {
+	.sheet {
+		width: 120px;
+		height: 156px;
+		padding: 22px 18px;
 		display: flex;
-		align-items: center;
-		gap: 0.5rem;
+		flex-direction: column;
+		gap: 10px;
+		background: var(--c-panel);
+		border: 1px solid var(--c-border);
+		border-radius: 4px;
+		box-shadow: var(--shadow-md);
 	}
-	.pager button {
-		padding: 0.2rem 0.6rem;
-		font-size: 1rem;
-		cursor: pointer;
+	.sheet span {
+		height: 6px;
+		border-radius: 3px;
+		background: var(--c-raised);
 	}
-	.pager button:disabled {
-		cursor: default;
-		opacity: 0.4;
+	.sheet span:first-child {
+		width: 60%;
+		height: 9px;
+		background: var(--c-primary-soft);
 	}
-	.mono {
-		font-family: monospace;
-		font-size: 0.8rem;
+	.sheet .short {
+		width: 45%;
+	}
+	.spinner {
+		width: 26px;
+		height: 26px;
+		border-radius: 50%;
+		border: 3px solid var(--c-border);
+		border-top-color: var(--c-primary);
+		animation: spin 0.8s linear infinite;
+	}
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+	.busy-bar {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 3px;
+		overflow: hidden;
+		background: var(--c-primary-soft);
+	}
+	.busy-bar::after {
+		content: '';
+		position: absolute;
+		inset: 0 auto 0 0;
+		width: 35%;
+		background: var(--c-primary);
+		animation: slide 1.1s var(--ease-out) infinite;
+	}
+	@keyframes slide {
+		from {
+			transform: translateX(-100%);
+		}
+		to {
+			transform: translateX(300%);
+		}
 	}
 </style>

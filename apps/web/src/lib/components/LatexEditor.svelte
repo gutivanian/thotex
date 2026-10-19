@@ -9,18 +9,35 @@
 -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { EditorState, type Extension } from '@codemirror/state';
+	import { Compartment, EditorState, type Extension } from '@codemirror/state';
 	import {
 		EditorView,
 		keymap,
 		lineNumbers,
 		highlightActiveLine,
+		highlightActiveLineGutter,
 		highlightSpecialChars,
 		drawSelection,
-		dropCursor
+		dropCursor,
+		rectangularSelection,
+		crosshairCursor
 	} from '@codemirror/view';
-	import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-	import { bracketMatching, syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
+	import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+	import {
+		bracketMatching,
+		syntaxHighlighting,
+		HighlightStyle,
+		foldGutter,
+		foldKeymap,
+		indentOnInput
+	} from '@codemirror/language';
+	import { search, searchKeymap, highlightSelectionMatches } from '@codemirror/search';
+	import { closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+	import { lintKeymap } from '@codemirror/lint';
+	import { tags as t } from '@lezer/highlight';
+	import { latex } from 'codemirror-lang-latex';
+	import { prefs } from '$lib/prefs.svelte';
+	import { wrap, toggleComment } from '$lib/latex/commands';
 
 	interface Props {
 		/** Document text. The editor adopts external changes (e.g. file switch). */
@@ -29,17 +46,112 @@
 		onChange?: (doc: string) => void;
 		/** Fired on Ctrl/Cmd+S. */
 		onSave?: () => void;
+		/** Fired on Ctrl/Cmd+Enter. */
+		onCompile?: () => void;
+		/** Fired when the cursor moves (1-based line/column). */
+		onCursor?: (line: number, col: number) => void;
 		/** Extra CodeMirror extensions (collab binding injects here). */
 		extraExtensions?: Extension[];
 		/** Called once the EditorView is created. */
 		onViewReady?: (view: EditorView) => void;
+		/** File name, used to pick the language mode. */
+		fileName?: string;
 	}
 
-	let { content, onChange, onSave, extraExtensions = [], onViewReady }: Props = $props();
+	let { content, onChange, onSave, onCompile, onCursor, extraExtensions = [], onViewReady, fileName = '' }: Props = $props();
 
 	let host = $state<HTMLDivElement | null>(null);
 	let view: EditorView | undefined;
 	let appliedContent = '';
+
+	const langConf = new Compartment();
+	const wrapConf = new Compartment();
+	const bracketConf = new Compartment();
+	const fontConf = new Compartment();
+
+	// Token colours come from the Carmine palette via CSS variables, so the
+	// same style works in light and dark themes.
+	const highlight = HighlightStyle.define([
+		{ tag: [t.keyword, t.controlKeyword, t.function(t.variableName)], color: 'var(--c-primary-text)' },
+		{ tag: [t.tagName, t.typeName, t.className], color: 'var(--c-accent-text)', fontWeight: '500' },
+		{ tag: [t.comment, t.lineComment, t.blockComment], color: 'var(--c-muted)', fontStyle: 'italic' },
+		{ tag: [t.string, t.special(t.string), t.attributeValue], color: 'var(--c-success)' },
+		{ tag: [t.number, t.atom, t.bool], color: 'var(--c-warning)' },
+		{ tag: [t.bracket, t.brace, t.squareBracket, t.paren], color: 'var(--c-secondary-text)' },
+		{ tag: [t.operator, t.processingInstruction, t.meta], color: 'var(--c-info)' },
+		{ tag: [t.heading], color: 'var(--c-fg)', fontWeight: '700' },
+		{ tag: [t.emphasis], fontStyle: 'italic' },
+		{ tag: [t.strong], fontWeight: '700' },
+		{ tag: [t.variableName, t.labelName, t.propertyName], color: 'var(--c-secondary-text)' },
+		{ tag: [t.invalid], color: 'var(--c-error)' }
+	]);
+
+	const chrome = EditorView.theme({
+		'&': { height: '100%', backgroundColor: 'var(--c-panel)', color: 'var(--c-fg)' },
+		'.cm-scroller': { fontFamily: 'var(--font-mono)', lineHeight: '1.6' },
+		'.cm-content': { caretColor: 'var(--c-primary)', padding: '8px 0 40vh' },
+		'.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--c-primary)', borderLeftWidth: '2px' },
+		'&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection':
+			{ backgroundColor: 'var(--c-accent-soft) !important' },
+		'.cm-gutters': { backgroundColor: 'var(--c-panel)', color: 'var(--c-muted)', border: 'none', borderRight: '1px solid var(--c-border)' },
+		'.cm-activeLine': { backgroundColor: 'color-mix(in oklch, var(--c-raised) 55%, transparent)' },
+		'.cm-activeLineGutter': { backgroundColor: 'var(--c-raised)', color: 'var(--c-fg)' },
+		'.cm-matchingBracket': { backgroundColor: 'var(--c-primary-soft)', outline: '1px solid var(--c-primary)' },
+		'.cm-searchMatch': { backgroundColor: 'var(--c-warning-soft)', outline: '1px solid var(--c-warning)' },
+		'.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--c-accent-soft)' },
+		'.cm-selectionMatch': { backgroundColor: 'var(--c-primary-soft)' },
+		'.cm-foldPlaceholder': { backgroundColor: 'var(--c-raised)', border: '1px solid var(--c-border)', color: 'var(--c-muted)' },
+		'.cm-panels': { backgroundColor: 'var(--c-surface)', color: 'var(--c-fg)' },
+		'.cm-panels.cm-panels-top': { borderBottom: '1px solid var(--c-border)' },
+		'.cm-panel.cm-search': { padding: '8px 10px', fontFamily: 'var(--font-sans)', fontSize: '13px' },
+		'.cm-panel.cm-search input, .cm-panel.cm-search button': { fontFamily: 'var(--font-sans)', fontSize: '12.5px' },
+		'.cm-textfield': {
+			backgroundColor: 'var(--c-panel)',
+			border: '1px solid var(--c-border-strong)',
+			borderRadius: '6px',
+			padding: '3px 8px',
+			color: 'var(--c-fg)'
+		},
+		'.cm-button': {
+			backgroundImage: 'none',
+			backgroundColor: 'var(--c-panel)',
+			border: '1px solid var(--c-border-strong)',
+			borderRadius: '6px',
+			padding: '3px 10px',
+			color: 'var(--c-fg)'
+		},
+		'.cm-tooltip': {
+			backgroundColor: 'var(--c-panel)',
+			border: '1px solid var(--c-border)',
+			borderRadius: '8px',
+			boxShadow: 'var(--shadow-md)',
+			overflow: 'hidden'
+		},
+		'.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--font-mono)', fontSize: '12.5px' },
+		'.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'var(--c-primary-soft)', color: 'var(--c-fg)' },
+		'.cm-completionDetail': { color: 'var(--c-muted)', fontStyle: 'normal' },
+		'.cm-diagnostic-error': { borderLeftColor: 'var(--c-error)' },
+		'.cm-diagnostic-warning': { borderLeftColor: 'var(--c-warning)' },
+		'.cm-lintRange-error': { backgroundImage: 'none', textDecoration: 'underline wavy var(--c-error)' },
+		'.cm-lintRange-warning': { backgroundImage: 'none', textDecoration: 'underline wavy var(--c-warning)' }
+	});
+
+	function isTexLike(name: string): boolean {
+		return /\.(tex|sty|cls|ltx|dtx|bib|bbx|cbx)$/i.test(name) || !name.includes('.');
+	}
+
+	function langExt(): Extension {
+		if (!isTexLike(fileName)) return [];
+		return latex({
+			autoCloseTags: prefs.closeBrackets,
+			enableLinting: prefs.codeCheck,
+			enableTooltips: true,
+			enableAutocomplete: prefs.autoComplete,
+			autoCloseBrackets: false
+		});
+	}
+
+	const fontTheme = () => EditorView.theme({ '&': { fontSize: `${prefs.fontSize}px` } });
 
 	onMount(() => {
 		if (!host) return;
@@ -48,13 +160,30 @@
 			doc: content,
 			extensions: [
 				lineNumbers(),
+				foldGutter({ markerDOM: (open) => {
+					const s = document.createElement('span');
+					s.className = 'fold-marker';
+					s.textContent = open ? '▾' : '▸';
+					return s;
+				} }),
 				highlightSpecialChars(),
 				highlightActiveLine(),
+				highlightActiveLineGutter(),
+				highlightSelectionMatches(),
 				drawSelection(),
 				dropCursor(),
+				rectangularSelection(),
+				crosshairCursor(),
+				indentOnInput(),
 				history(),
 				bracketMatching(),
-				syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+				search({ top: true }),
+				syntaxHighlighting(highlight),
+				chrome,
+				langConf.of(langExt()),
+				wrapConf.of(prefs.lineWrapping ? EditorView.lineWrapping : []),
+				bracketConf.of(prefs.closeBrackets ? closeBrackets() : []),
+				fontConf.of(fontTheme()),
 				keymap.of([
 					{
 						key: 'Mod-s',
@@ -63,14 +192,38 @@
 							onSave?.();
 							return true;
 						}
-					}
+					},
+					{
+						key: 'Mod-Enter',
+						preventDefault: true,
+						run: () => {
+							onCompile?.();
+							return true;
+						}
+					},
+					{ key: 'Mod-b', preventDefault: true, run: (v) => (wrap(v, '\\textbf{', '}'), true) },
+					{ key: 'Mod-i', preventDefault: true, run: (v) => (wrap(v, '\\textit{', '}'), true) },
+					{ key: 'Mod-/', preventDefault: true, run: (v) => (toggleComment(v), true) }
 				]),
-				keymap.of([...defaultKeymap, ...historyKeymap]),
-				EditorView.lineWrapping,
+				keymap.of([
+					...closeBracketsKeymap,
+					...defaultKeymap,
+					...searchKeymap,
+					...historyKeymap,
+					...foldKeymap,
+					...completionKeymap,
+					...lintKeymap,
+					indentWithTab
+				]),
 				EditorView.updateListener.of((update) => {
 					if (update.docChanged) {
 						appliedContent = update.state.doc.toString();
 						onChange?.(appliedContent);
+					}
+					if (update.selectionSet || update.docChanged) {
+						const head = update.state.selection.main.head;
+						const line = update.state.doc.lineAt(head);
+						onCursor?.(line.number, head - line.from + 1);
 					}
 				}),
 				...extraExtensions
@@ -78,6 +231,23 @@
 		});
 		view = new EditorView({ state: startState, parent: host });
 		onViewReady?.(view);
+	});
+
+	// Live-apply preference changes without remounting.
+	$effect(() => {
+		const wrapOn = prefs.lineWrapping;
+		const brackets = prefs.closeBrackets;
+		// Touch the reactive prefs that langExt()/fontTheme() read.
+		void [prefs.fontSize, prefs.autoComplete, prefs.codeCheck, fileName];
+		if (!view) return;
+		view.dispatch({
+			effects: [
+				wrapConf.reconfigure(wrapOn ? EditorView.lineWrapping : []),
+				bracketConf.reconfigure(brackets ? closeBrackets() : []),
+				langConf.reconfigure(langExt()),
+				fontConf.reconfigure(fontTheme())
+			]
+		});
 	});
 
 	// Adopt externally supplied content (file switch / reload) without
@@ -103,22 +273,20 @@
 <style>
 	.editor-host {
 		height: 100%;
-		min-height: 420px;
-		overflow: auto;
+		min-height: 0;
+		overflow: hidden;
 		text-align: left;
 	}
 	.editor-host :global(.cm-editor) {
 		height: 100%;
-		min-height: 60dvh;
-		font-size: 15px;
 	}
-	@media (min-width: 1024px) {
-		.editor-host,
-		.editor-host :global(.cm-editor) {
-			min-height: 420px;
-		}
-		.editor-host :global(.cm-editor) {
-			font-size: 14px;
-		}
+	.editor-host :global(.cm-editor.cm-focused) {
+		outline: none;
+	}
+	.editor-host :global(.fold-marker) {
+		display: inline-block;
+		width: 12px;
+		color: var(--c-muted);
+		cursor: pointer;
 	}
 </style>

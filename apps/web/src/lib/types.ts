@@ -20,6 +20,7 @@ export const TERMINAL_BUILD_STATUSES: ReadonlySet<string> = new Set([
 export interface Project {
 	id: string;
 	name: string;
+	created_at?: string;
 }
 
 export interface ProjectFile {

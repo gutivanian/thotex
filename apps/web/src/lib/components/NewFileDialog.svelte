@@ -1,14 +1,21 @@
-<!-- NewFileDialog — inline modal to create a file at a validated relative path. -->
+<!-- NewFileDialog — modal to enter a validated project-relative path (new / rename / duplicate). -->
 <script lang="ts">
 	import { validatePath } from '$lib/paths';
+	import Modal from './Modal.svelte';
 
 	interface Props {
 		open: boolean;
 		onCreate: (path: string) => void;
 		onClose: () => void;
+		title?: string;
+		confirmLabel?: string;
+		/** Pre-filled value (e.g. "chapters/" or the current name when renaming). */
+		initial?: string;
+		/** Paths that already exist (to warn before overwriting). */
+		existing?: string[];
 	}
 
-	let { open, onCreate, onClose }: Props = $props();
+	let { open, onCreate, onClose, title = 'New file', confirmLabel = 'Create', initial = '', existing = [] }: Props = $props();
 
 	let value = $state('');
 	let error = $state<string | null>(null);
@@ -16,9 +23,16 @@
 
 	$effect(() => {
 		if (open) {
-			value = '';
+			value = initial;
 			error = null;
-			setTimeout(() => input?.focus(), 0);
+			setTimeout(() => {
+				if (!input) return;
+				input.focus();
+				// Select the base name (not the folder or extension), like Overleaf.
+				const slash = value.lastIndexOf('/') + 1;
+				const dot = value.lastIndexOf('.');
+				input.setSelectionRange(slash, dot > slash ? dot : value.length);
+			}, 0);
 		}
 	});
 
@@ -28,105 +42,50 @@
 			error = err;
 			return;
 		}
-		onCreate(value.trim());
+		const p = value.trim();
+		if (existing.includes(p) && p !== initial) {
+			error = 'A file with this path already exists.';
+			return;
+		}
+		onCreate(p);
 	}
 </script>
 
-{#if open}
-	<div
-		class="overlay"
-		role="presentation"
-		onclick={onClose}
-		onkeydown={(e) => {
-			if (e.key === 'Escape') onClose();
+<Modal {open} {title} {onClose} width="420px">
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			submit();
 		}}
 	>
-		<div
-			class="dialog"
-			role="dialog"
-			tabindex="-1"
-			aria-modal="true"
-			aria-label="New file"
-			onclick={(e) => e.stopPropagation()}
-			onkeydown={(e) => e.stopPropagation()}
-		>
-			<h3>New file</h3>
-			<label>
-				Path (relative, e.g. <span class="mono">chapters/intro.tex</span>)
-				<input
-					bind:this={input}
-					bind:value
-					placeholder="main.tex"
-					onkeydown={(e) => {
-						if (e.key === 'Enter') submit();
-					}}
-				/>
-			</label>
-			{#if error}
-				<p class="error">{error}</p>
-			{/if}
-			<div class="actions">
-				<button onclick={onClose}>Cancel</button>
-				<button class="primary" onclick={submit}>Create</button>
-			</div>
-		</div>
-	</div>
-{/if}
+		<label for="path-input">File path</label>
+		<input id="path-input" class="field mono" bind:this={input} bind:value placeholder="chapters/intro.tex" autocomplete="off" spellcheck="false" />
+		<p class="help">Relative to the project root. Folders are created automatically.</p>
+		{#if error}
+			<p class="error" role="alert">{error}</p>
+		{/if}
+	</form>
+	{#snippet footer()}
+		<button class="btn" onclick={onClose}>Cancel</button>
+		<button class="btn primary" onclick={submit}>{confirmLabel}</button>
+	{/snippet}
+</Modal>
 
 <style>
-	.overlay {
-		position: fixed;
-		inset: 0;
-		background: rgba(0, 0, 0, 0.35);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		z-index: 50;
-	}
-	.dialog {
-		background: var(--color-surface);
-		border-radius: var(--radius-lg);
-		padding: 1.25rem;
-		width: min(340px, calc(100vw - 3rem));
-		box-sizing: border-box;
-		box-shadow: var(--shadow-lg);
-	}
-	h3 {
-		margin: 0 0 0.75rem;
-	}
 	label {
 		display: block;
-		font-size: 0.85rem;
-		color: var(--color-text-muted);
+		margin-bottom: var(--space-2);
+		font-size: 13px;
+		font-weight: 500;
 	}
-	input {
-		display: block;
-		width: 100%;
-		margin-top: 0.4rem;
-		padding: 0.5rem;
-		font-size: 0.95rem;
-		font-family: monospace;
-		box-sizing: border-box;
-	}
-	.mono {
-		font-family: monospace;
+	.help {
+		margin: var(--space-2) 0 0;
+		font-size: 12px;
+		color: var(--c-muted);
 	}
 	.error {
-		color: var(--color-danger);
-		font-size: 0.85rem;
-		margin: 0.5rem 0 0;
-	}
-	.actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 0.5rem;
-		margin-top: 1rem;
-	}
-	button {
-		padding: 0.45rem 1rem;
-		cursor: pointer;
-	}
-	.primary {
-		font-weight: 600;
+		margin: var(--space-2) 0 0;
+		font-size: 13px;
+		color: var(--c-error);
 	}
 </style>
