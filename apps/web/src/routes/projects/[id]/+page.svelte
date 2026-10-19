@@ -328,21 +328,27 @@
 		filesLoading = true;
 		filesError = null;
 		try {
-			try {
-				const proj = await getProject(projectId);
-				projectName = proj.name;
-				myRole = proj.role ?? 'owner';
-			} catch (e) {
-				if (sessionExpired(e)) return;
+			const [projResult, filesResult, meResult, buildsResult, membersResult] = await Promise.all([
+				getProject(projectId).then((p) => ({ ok: true as const, p })).catch((e) => ({ ok: false as const, e })),
+				listFiles(projectId),
+				getMe().catch(() => null),
+				listBuilds(projectId).catch(() => null),
+				listMembers(projectId).then((m) => m.members.length > 1).catch(() => false)
+			]);
+			if (projResult.ok) {
+				projectName = projResult.p.name;
+				myRole = projResult.p.role ?? 'owner';
+			} else {
+				if (sessionExpired(projResult.e)) return;
 				const all = await listProjects();
 				projectName = all.find((p) => p.id === projectId)?.name ?? 'Project';
 			}
-			files = await listFiles(projectId);
-			me = await getMe().catch(() => null);
+			files = filesResult;
+			me = meResult;
 			void loadComments();
 			void pollChat();
 			loadHistory();
-			const serverBuilds = await listBuilds(projectId);
+			const serverBuilds = buildsResult;
 			if (serverBuilds) {
 				for (const b of [...serverBuilds].reverse()) upsertHistory(b);
 			}
@@ -355,11 +361,7 @@
 			if (stored && texFiles.includes(stored)) rootFile = stored;
 			else if (texFiles.includes('main.tex')) rootFile = 'main.tex';
 			else if (texFiles.length > 0) rootFile = texFiles[0];
-			try {
-				shared = (await listMembers(projectId)).members.length > 1;
-			} catch {
-				shared = false;
-			}
+			shared = membersResult;
 			const toOpen = texFiles.includes(rootFile) ? rootFile : (texFiles[0] ?? files[0]?.path);
 			if (toOpen) await openFile(toOpen);
 			// Shared projects edit in real time, like Overleaf.

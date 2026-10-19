@@ -189,7 +189,7 @@ async fn list_builds(
 
     let rows: Vec<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
-                b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url
+                ''::text AS log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url
          FROM builds b
          WHERE b.project_id = $1
          ORDER BY b.created_at DESC",
