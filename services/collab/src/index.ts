@@ -27,8 +27,20 @@ const STORE_DEBOUNCE_MS = 2_000; // coalesce rapid edits before PG write
 const STORE_MAX_DEBOUNCE_MS = 10_000; // but never delay a write beyond this
 
 // ---- config ----
+/**
+ * Give `sslmode` its libpq meaning, like the Rust API (sqlx): `require` =
+ * encrypted without certificate verification. node-pg 8 otherwise treats
+ * `require` as `verify-full`, which rejects managed-Postgres CAs (Aiven:
+ * SELF_SIGNED_CERT_IN_CHAIN) and made every collab login fail.
+ * Use `sslmode=verify-full&sslrootcert=<ca file>` to verify the server.
+ */
+export function libpqCompat(url: string): string {
+  if (!/[?&]sslmode=/.test(url) || /[?&]uselibpqcompat=/.test(url)) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}uselibpqcompat=true`;
+}
+
 function loadPgConfig(): { connectionString?: string } {
-  if (process.env.DATABASE_URL) return { connectionString: process.env.DATABASE_URL };
+  if (process.env.DATABASE_URL) return { connectionString: libpqCompat(process.env.DATABASE_URL) };
   const p = `${homedir()}/.config/thotex/pg.env`;
   if (existsSync(p)) {
     const cfg: Record<string, string> = {};
@@ -161,7 +173,15 @@ const server = new Server({
   async onAuthenticate({ token, documentName, connectionConfig }) {
     // Throwing rejects the connection (client gets permission-denied).
     // Returning an object merges it into the connection context.
-    const ctx = await authenticate(token || undefined, documentName);
+    let ctx: AuthContext;
+    try {
+      ctx = await authenticate(token || undefined, documentName);
+    } catch (e) {
+      // The client only ever sees "permission-denied"; log the real cause
+      // (e.g. a database connection error) for operators.
+      console.error(`[auth fail] doc=${documentName}: ${e instanceof Error ? e.message : String(e)}`);
+      throw e;
+    }
     if (ctx.role === 'viewer') connectionConfig.readOnly = true;
     console.log(`[auth ok] user=${ctx.userId} role=${ctx.role} doc=${documentName}`);
     return ctx;
