@@ -13,7 +13,7 @@ import { homedir } from 'node:os';
 import { Server } from '@hocuspocus/server';
 import { Pool } from 'pg';
 
-const HOST = '127.0.0.1';
+const HOST = process.env.COLLAB_HOST ?? '127.0.0.1';
 const PORT = Number(process.env.COLLAB_PORT ?? 1234);
 
 // Yjs shared-type contract: the whole .tex source lives in one Y.Text.
@@ -77,6 +77,7 @@ interface AuthContext {
   userId: string;
   projectId: string;
   path: string;
+  role: 'owner' | 'editor' | 'viewer';
 }
 
 async function authenticate(token: string | undefined, documentName: string): Promise<AuthContext> {
@@ -91,10 +92,19 @@ async function authenticate(token: string | undefined, documentName: string): Pr
     );
     if (s.rowCount === 0) throw new Error('invalid or expired session');
     const userId: string = s.rows[0].user_id;
-    // Phase 1: owner-only collaboration. (Sharing/roles = later phase.)
-    const p = await client.query('select 1 from projects where id = $1 and owner_id = $2', [projectId, userId]);
-    if (p.rowCount === 0) throw new Error('not authorized for this project');
-    return { userId, projectId, path };
+    // Owner, or a member via project_members (viewer connections are read-only).
+    const p = await client.query<{ role: string | null }>(
+      `select case when p.owner_id = $2 then 'owner' else m.role end as role
+       from projects p
+       left join project_members m on m.project_id = p.id and m.user_id = $2
+       where p.id = $1`,
+      [projectId, userId],
+    );
+    const role = p.rows[0]?.role;
+    if (role !== 'owner' && role !== 'editor' && role !== 'viewer') {
+      throw new Error('not authorized for this project');
+    }
+    return { userId, projectId, path, role };
   } finally {
     client.release();
   }
@@ -109,17 +119,34 @@ async function loadFileContent(projectId: string, path: string): Promise<string 
   return r.rowCount === 0 ? null : r.rows[0].content;
 }
 
-async function storeFileContent(projectId: string, path: string, content: string): Promise<void> {
+async function storeFileContent(
+  projectId: string,
+  path: string,
+  content: string,
+  userId: string | null,
+): Promise<void> {
   if (content.length > MAX_CONTENT_CHARS) {
     throw new Error(`document too large (${content.length} chars, max ${MAX_CONTENT_CHARS})`);
   }
-  await pool.query(
-    `insert into files (project_id, path, content, updated_at)
-     values ($1, $2, $3, now())
-     on conflict (project_id, path)
-     do update set content = excluded.content, updated_at = now()`,
-    [projectId, path, content],
-  );
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    // Attribute the history version recorded by the files trigger.
+    if (userId) await client.query(`select set_config('thotex.user_id', $1, true)`, [userId]);
+    await client.query(
+      `insert into files (project_id, path, content, updated_at)
+       values ($1, $2, $3, now())
+       on conflict (project_id, path)
+       do update set content = excluded.content, updated_at = now()`,
+      [projectId, path, content],
+    );
+    await client.query('commit');
+  } catch (e) {
+    await client.query('rollback').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 // ---- server ----
@@ -131,11 +158,12 @@ const server = new Server({
   maxDebounce: STORE_MAX_DEBOUNCE_MS,
   websocketOptions: { maxPayload: MAX_WS_PAYLOAD },
 
-  async onAuthenticate({ token, documentName }) {
+  async onAuthenticate({ token, documentName, connectionConfig }) {
     // Throwing rejects the connection (client gets permission-denied).
     // Returning an object merges it into the connection context.
     const ctx = await authenticate(token || undefined, documentName);
-    console.log(`[auth ok] user=${ctx.userId} doc=${documentName}`);
+    if (ctx.role === 'viewer') connectionConfig.readOnly = true;
+    console.log(`[auth ok] user=${ctx.userId} role=${ctx.role} doc=${documentName}`);
     return ctx;
   },
 
@@ -157,7 +185,7 @@ const server = new Server({
   async onStoreDocument({ document, documentName, lastContext }) {
     const ctx = lastContext as AuthContext;
     const content = document.getText(COLLAB_TEXT_NAME).toString();
-    await storeFileContent(ctx.projectId, ctx.path, content);
+    await storeFileContent(ctx.projectId, ctx.path, content, ctx.userId ?? null);
     console.log(`[store] ${documentName} -> files (${content.length} chars)`);
   },
 });

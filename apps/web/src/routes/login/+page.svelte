@@ -3,16 +3,31 @@
 	import { goto } from '$app/navigation';
 	import { getToken, setSession } from '$lib/auth';
 	import { ApiError, login, register } from '$lib/api';
+	import { prefs, cycleTheme } from '$lib/prefs.svelte';
+	import Icon from '$lib/components/Icon.svelte';
 
 	let mode = $state<'login' | 'register'>('login');
 	let email = $state('');
 	let password = $state('');
 	let displayName = $state('');
+	let showPassword = $state(false);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 
+	/** Where to go after signing in (e.g. back to a share link). */
+	function next(): string {
+		try {
+			const n = sessionStorage.getItem('thotex_after_login');
+			sessionStorage.removeItem('thotex_after_login');
+			if (n && n.startsWith('/')) return n;
+		} catch {
+			/* ignore */
+		}
+		return '/projects';
+	}
+
 	onMount(() => {
-		if (getToken()) goto('/projects', { replaceState: true });
+		if (getToken()) goto(next(), { replaceState: true });
 	});
 
 	async function submit() {
@@ -43,7 +58,7 @@
 				return;
 			}
 			setSession(token, em);
-			goto('/projects');
+			goto(next());
 		} catch (e) {
 			error =
 				e instanceof ApiError
@@ -55,159 +70,301 @@
 			busy = false;
 		}
 	}
+
+	function setMode(m: typeof mode) {
+		mode = m;
+		error = null;
+	}
 </script>
 
 <svelte:head>
-	<title>ThoTeX — Sign in</title>
+	<title>{mode === 'login' ? 'Sign in' : 'Create account'} — ThoTeX</title>
 </svelte:head>
 
-<main>
-	<div class="card">
-		<h1>ThoTeX</h1>
-		<div class="tabs" role="tablist">
-			<button
-				role="tab"
-				aria-selected={mode === 'login'}
-				class:active={mode === 'login'}
-				onclick={() => {
-					mode = 'login';
-					error = null;
-				}}>Sign in</button
+<div class="page">
+	<header class="nav">
+		<span class="brand"><span class="mark" aria-hidden="true">T</span>ThoTeX</span>
+		<button class="icon-btn" onclick={cycleTheme} aria-label={`Theme: ${prefs.theme}`} title={`Theme: ${prefs.theme}`}>
+			<Icon name={prefs.theme === 'dark' ? 'moon' : prefs.theme === 'light' ? 'sun' : 'monitor'} />
+		</button>
+	</header>
+
+	<main>
+		<section class="hero">
+			<p class="eyebrow">Collaborative LaTeX, self-hosted</p>
+			<h1>Write papers people <span class="ink">come back</span> to.</h1>
+			<p class="lede">
+				Source on the left, typeset PDF on the right. XeLaTeX compiles, live co-editing, and every file stays plain LaTeX you can take anywhere.
+			</p>
+			<ul class="points">
+				<li><Icon name="refresh" /> One-key recompile with structured error logs</li>
+				<li><Icon name="users" /> Real-time collaboration on any file</li>
+				<li><Icon name="outline" /> Outline, project search and word count</li>
+			</ul>
+		</section>
+
+		<section class="card" aria-labelledby="form-title">
+			<h2 id="form-title">{mode === 'login' ? 'Welcome back' : 'Create your account'}</h2>
+			<div class="seg" role="tablist" aria-label="Account">
+				<button role="tab" aria-selected={mode === 'login'} class:active={mode === 'login'} onclick={() => setMode('login')}>Sign in</button>
+				<button role="tab" aria-selected={mode === 'register'} class:active={mode === 'register'} onclick={() => setMode('register')}>Register</button>
+			</div>
+			<form
+				onsubmit={(e) => {
+					e.preventDefault();
+					void submit();
+				}}
 			>
-			<button
-				role="tab"
-				aria-selected={mode === 'register'}
-				class:active={mode === 'register'}
-				onclick={() => {
-					mode = 'register';
-					error = null;
-				}}>Register</button
-			>
-		</div>
-		<form
-			onsubmit={(e) => {
-				e.preventDefault();
-				void submit();
-			}}
-		>
-			{#if mode === 'register'}
+				{#if mode === 'register'}
+					<label>
+						<span>Display name</span>
+						<input class="field" type="text" bind:value={displayName} autocomplete="name" placeholder="Ada Lovelace" />
+					</label>
+				{/if}
 				<label>
-					Display name
-					<input type="text" bind:value={displayName} autocomplete="name" placeholder="Ada Lovelace" />
+					<span>Email</span>
+					<input class="field" type="email" bind:value={email} autocomplete="email" required placeholder="you@example.com" />
 				</label>
-			{/if}
-			<label>
-				Email
-				<input type="email" bind:value={email} autocomplete="email" required placeholder="you@example.com" />
-			</label>
-			<label>
-				Password
-				<input
-					type="password"
-					bind:value={password}
-					autocomplete={mode === 'login' ? 'current-password' : 'new-password'}
-					required
-				/>
-			</label>
-			{#if error}
-				<p class="error" role="alert">{error}</p>
-			{/if}
-			<button type="submit" disabled={busy} class="primary">
-				{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
-			</button>
-		</form>
-	</div>
-</main>
+				<label>
+					<span>Password</span>
+					<span class="pw">
+						<input
+							class="field"
+							type={showPassword ? 'text' : 'password'}
+							bind:value={password}
+							autocomplete={mode === 'login' ? 'current-password' : 'new-password'}
+							required
+						/>
+						<button type="button" class="pw-toggle" onclick={() => (showPassword = !showPassword)} aria-pressed={showPassword}>
+							{showPassword ? 'Hide' : 'Show'}
+						</button>
+					</span>
+				</label>
+				{#if error}
+					<p class="error" role="alert"><Icon name="alert-circle" size={15} /> {error}</p>
+				{/if}
+				<button type="submit" disabled={busy} class="btn primary lg submit">
+					{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
+				</button>
+			</form>
+			<p class="switch">
+				{#if mode === 'login'}
+					New to ThoTeX? <button class="link" onclick={() => setMode('register')}>Create an account</button>
+				{:else}
+					Already have an account? <button class="link" onclick={() => setMode('login')}>Sign in</button>
+				{/if}
+			</p>
+		</section>
+	</main>
+</div>
 
 <style>
-	main {
-		font-family: system-ui, sans-serif;
+	.page {
 		min-height: 100vh;
 		min-height: 100dvh;
 		display: flex;
-		align-items: center;
-		justify-content: center;
-		background: var(--color-bg-subtle);
-		margin: 0;
-		padding: 1rem;
-		box-sizing: border-box;
+		flex-direction: column;
+		background: var(--c-bg);
 	}
-	.card {
-		background: var(--color-surface);
-		border: 1px solid var(--color-border);
-		border-radius: var(--radius-xl);
-		padding: 1.5rem;
-		width: min(340px, calc(100vw - 2rem));
-		box-sizing: border-box;
-		box-shadow: var(--shadow-md);
+	.nav {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		max-width: 1160px;
+		width: 100%;
+		margin: 0 auto;
+		padding: var(--space-6) var(--space-6) 0;
+	}
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-family: var(--font-display);
+		font-weight: 600;
+		font-size: 22px;
+		letter-spacing: -0.02em;
+	}
+	.mark {
+		display: grid;
+		place-items: center;
+		width: 30px;
+		height: 30px;
+		border-radius: 8px;
+		background: var(--c-primary-solid);
+		color: var(--c-primary-fg);
+		font-weight: 700;
+		font-size: 18px;
+		box-shadow: inset 0 -3px 0 var(--c-accent-solid);
+	}
+	main {
+		flex: 1;
+		display: grid;
+		grid-template-columns: minmax(0, 1.25fr) minmax(320px, 400px);
+		align-items: center;
+		gap: var(--space-12);
+		max-width: 1160px;
+		width: 100%;
+		margin: 0 auto;
+		padding: var(--space-8) var(--space-6) var(--space-12);
+	}
+	.eyebrow {
+		margin: 0 0 var(--space-4);
+		font-size: 12px;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--c-primary-text);
 	}
 	h1 {
-		margin: 0 0 1rem;
-		font-size: 1.5rem;
-		text-align: center;
-	}
-	.tabs {
-		display: flex;
-		gap: 0.5rem;
-		margin-bottom: 1rem;
-	}
-	.tabs button {
-		flex: 1;
-		padding: 0.5rem;
-		border: 1px solid var(--color-border);
-		background: var(--color-bg-subtle);
-		border-radius: 6px;
-		cursor: pointer;
-	}
-	.tabs button.active {
-		background: var(--color-info-bg);
-		border-color: var(--color-primary);
+		margin: 0;
+		font-size: clamp(2.6rem, 6vw, 4.6rem);
 		font-weight: 600;
+		line-height: 1.02;
+		letter-spacing: -0.04em;
+	}
+	.lede {
+		max-width: 46ch;
+		margin: var(--space-6) 0 0;
+		font-size: 16px;
+		line-height: 1.6;
+		color: var(--c-muted);
+	}
+	.points {
+		list-style: none;
+		margin: var(--space-6) 0 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.points li {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: 14px;
+	}
+	.points :global(.icon) {
+		color: var(--c-accent-text);
+	}
+	.card {
+		padding: var(--space-6);
+		background: var(--c-panel);
+		border: 1px solid var(--c-border);
+		border-radius: var(--radius-xl);
+		box-shadow: var(--shadow-md);
+	}
+	h2 {
+		margin: 0 0 var(--space-4);
+		font-size: 1.6rem;
+	}
+	.seg {
+		display: flex;
+		padding: 3px;
+		gap: 2px;
+		margin-bottom: var(--space-5);
+		border-radius: var(--radius-md);
+		background: var(--c-surface);
+		border: 1px solid var(--c-border);
+	}
+	.seg button {
+		flex: 1;
+		height: 32px;
+		border: none;
+		border-radius: var(--radius-sm);
+		background: none;
+		color: var(--c-muted);
+		font-weight: 500;
+	}
+	.seg button.active {
+		background: var(--c-panel);
+		color: var(--c-fg);
+		box-shadow: var(--shadow-sm);
+	}
+	form {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
 	}
 	label {
-		display: block;
-		font-size: 0.85rem;
-		color: var(--color-text-muted);
-		margin-bottom: 0.75rem;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		font-size: 13px;
+		font-weight: 500;
 	}
-	input {
+	label .field {
+		height: 40px;
+	}
+	.pw {
+		position: relative;
 		display: block;
-		width: 100%;
-		margin-top: 0.3rem;
-		padding: 0.55rem;
-		font-size: 0.95rem;
-		box-sizing: border-box;
-		border: 1px solid var(--color-border);
-		border-radius: 6px;
+	}
+	.pw .field {
+		padding-right: 64px;
+	}
+	.pw-toggle {
+		position: absolute;
+		right: 6px;
+		top: 50%;
+		transform: translateY(-50%);
+		height: 28px;
+		padding: 0 var(--space-2);
+		border: none;
+		border-radius: var(--radius-sm);
+		background: none;
+		color: var(--c-primary-text);
+		font-size: 12px;
+		font-weight: 600;
+	}
+	.pw-toggle:not(:disabled):active {
+		transform: translateY(-50%) scale(0.97);
 	}
 	.error {
-		color: var(--color-danger);
-		font-size: 0.85rem;
+		display: flex;
+		align-items: flex-start;
+		gap: var(--space-2);
+		margin: 0;
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		background: var(--c-error-soft);
+		color: var(--c-error);
+		font-size: 13px;
 	}
-	button.primary {
+	.submit {
 		width: 100%;
-		padding: 0.6rem;
-		font-size: 1rem;
+		margin-top: var(--space-1);
+	}
+	.switch {
+		margin: var(--space-5) 0 0;
+		text-align: center;
+		font-size: 13px;
+		color: var(--c-muted);
+	}
+	.link {
+		padding: 0;
+		border: none;
+		background: none;
+		color: var(--c-primary-text);
 		font-weight: 600;
-		cursor: pointer;
-		border-radius: 6px;
-		border: 1px solid var(--color-primary);
-		background: var(--color-primary);
-		color: var(--color-surface);
+		text-decoration: underline;
+		text-decoration-color: var(--c-accent);
+		text-underline-offset: 3px;
 	}
-	button.primary:disabled {
-		opacity: 0.6;
-		cursor: default;
-	}
-	button.primary:not(:disabled):hover {
-		background: var(--color-primary-hover);
-		border-color: var(--color-primary-hover);
-	}
-	button.primary:not(:disabled):active {
-		background: var(--color-primary-active);
-		border-color: var(--color-primary-active);
-	}
-	.tabs button:not(.active):not(:disabled):hover {
-		background: var(--color-bg-subtle);
+	@media (max-width: 860px) {
+		main {
+			grid-template-columns: 1fr;
+			gap: var(--space-8);
+			padding-top: var(--space-6);
+		}
+		.points {
+			display: none;
+		}
+		.nav {
+			padding: var(--space-4) var(--space-4) 0;
+		}
+		main {
+			padding-left: var(--space-4);
+			padding-right: var(--space-4);
+		}
 	}
 </style>

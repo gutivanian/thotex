@@ -1,0 +1,11 @@
+.git
+target
+crates/*/target
+**/node_modules
+apps/web/.svelte-kit
+apps/web/build
+artifacts
+.build-work
+.env
+*.env
+!.env.example

@@ -214,17 +214,55 @@ This is a logical layout, not a requirement to render every panel simultaneously
 - A collapsible bottom panel.
 - A visible compile action.
 
-### 6.2 Mobile-first responsive behavior (implemented)
+### 6.2 Implemented workspace (UI redesign, 2026-10-19)
 
-- Below 1024px the IDE is tabbed: a sticky bottom tab bar switches between
-  **Files**, **Editor**, and **Preview** (compile + PDF + history) panes; only
-  one pane is visible at a time. Selecting a file jumps to the Editor tab.
-- At 1024px and above the classic three-column grid is used and the tab bar
-  is hidden.
-- Touch targets are enlarged on coarse pointers (44px buttons), the file
-  delete affordance is always visible where hover does not exist, dialogs and
-  cards are fluid (`min(340px, 100vw - …)`), and the editor uses `dvh`-based
-  heights so it fills the mobile viewport.
+The editor follows Overleaf's workspace model, styled with the Carmine
+"studio" palette:
+
+- **Top bar** — brand mark, `File / Edit / Insert / View / Format / Help`
+  menubar, project title with save state, *Go live* (collaboration), Layout
+  menu, account menu.
+- **Icon rail** — File tree, Project search, Compile history; Shortcuts and
+  Settings at the bottom.
+- **Side panel** (resizable) — file tree with per-row menu (rename, duplicate,
+  set as main document, delete) above the file outline; or project search; or
+  compile history.
+- **Editor pane** — open-file tabs, formatting toolbar, CodeMirror, status bar
+  (line/column, path, live indicator).
+- **PDF pane** (resizable) — Recompile split button (auto compile, stop, main
+  document), logs toggle with error/warning badge, download, page navigation,
+  zoom (fit width / fit page / fixed), dark-preview toggle. The logs view
+  parses the XeLaTeX log into errors / warnings / info with jump-to-line.
+- **Phones (< 900 px)** — one pane at a time via a bottom tab bar
+  (Files / Editor / PDF); the menubar and rail are hidden and toolbar groups
+  collapse with container queries.
+
+Design tokens live in `src/app.css` as `--c-*` custom properties (light by
+default, dark via `data-theme="dark"` or the OS preference when the theme is
+"system"). Components never use colour literals. Type: Fraunces (display),
+Geist (UI), Geist Mono (code), self-hosted through `@fontsource-variable`.
+
+Per-viewer preferences (theme, editor settings, layout, panel sizes) are
+stored in `localStorage` (`src/lib/prefs.svelte.ts`); they are UI state, not
+project data.
+
+Collaboration features (added the same day, backed by migration 004):
+
+- **Share** (top bar) — invite by email as editor/viewer, link sharing,
+  leave/remove. Viewers get a read-only editor and file tree.
+- **Review** (rail) — comment threads on selected text, highlighted in the
+  editor; reply, resolve/reopen, delete.
+- **Chat** (rail) — project chat, polled every 4 s while open (20 s otherwise,
+  for the unread badge).
+- **History** (rail) — versions per file or project; diff against the current
+  file or the previous version; labels; restore.
+- **Binary files** — images/PDFs upload as bytes, preview in the editor pane,
+  and are copied into every compile.
+- **Live by default for shared projects** — projects with more than one member
+  open in real-time (Yjs) mode; outside live mode, saves carry the file's
+  `updated_at` and a collaborator's newer save produces a conflict dialog
+  instead of being overwritten.
+
 - Current project and branch indicators.
 - Collaboration connection status.
 - Build status and error access.

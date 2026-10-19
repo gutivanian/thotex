@@ -1,0 +1,231 @@
+<!-- EditorToolbar — Overleaf-style formatting bar acting on the active CodeMirror view. -->
+<script lang="ts">
+	import type { EditorView } from '@codemirror/view';
+	import { undo, redo } from '@codemirror/commands';
+	import { openSearchPanel } from '@codemirror/search';
+	import Icon from './Icon.svelte';
+	import Menu, { type MenuItem } from './Menu.svelte';
+	import { wrap, insertSnippet, setHeading, insertList, toggleComment, SNIPPETS, SYMBOLS } from '$lib/latex/commands';
+
+	interface Props {
+		view: EditorView | null;
+		/** Heading command on the cursor line (for the style label). */
+		heading: string | null;
+		disabled?: boolean;
+		/** Start a review comment on the selection (hidden when absent). */
+		onComment?: () => void;
+	}
+
+	let { view, heading, disabled = false, onComment }: Props = $props();
+
+	let symbolsOpen = $state(false);
+	let symRoot = $state<HTMLDivElement | null>(null);
+
+	const run = (fn: (v: EditorView) => void) => () => {
+		if (view) fn(view);
+	};
+
+	const STYLE_LABEL: Record<string, string> = {
+		part: 'Part',
+		chapter: 'Chapter',
+		section: 'Section',
+		subsection: 'Subsection',
+		subsubsection: 'Subsubsection',
+		paragraph: 'Paragraph',
+		subparagraph: 'Subparagraph'
+	};
+
+	const styleItems = $derived<MenuItem[]>([
+		{ label: 'Normal text', checked: heading === null, onSelect: run((v) => setHeading(v, null)) },
+		...['chapter', 'section', 'subsection', 'subsubsection', 'paragraph'].map((c) => ({
+			label: STYLE_LABEL[c],
+			checked: heading === c,
+			onSelect: run((v) => setHeading(v, c))
+		}))
+	]);
+
+	const mathItems: MenuItem[] = [
+		{ label: 'Inline math', hint: '\\( … \\)', onSelect: run((v) => insertSnippet(v, SNIPPETS.inlineMath)) },
+		{ label: 'Display math', hint: '\\[ … \\]', onSelect: run((v) => insertSnippet(v, SNIPPETS.displayMath)) },
+		{ label: 'Numbered equation', hint: 'equation', onSelect: run((v) => insertSnippet(v, SNIPPETS.equation)) },
+		{ label: 'Aligned equations', hint: 'align', onSelect: run((v) => insertSnippet(v, SNIPPETS.align)) }
+	];
+
+	const moreItems: MenuItem[] = [
+		{ label: 'Footnote', onSelect: run((v) => insertSnippet(v, SNIPPETS.footnote)) },
+		{ label: 'Abstract', onSelect: run((v) => insertSnippet(v, SNIPPETS.abstract)) },
+		{ label: 'Title block', onSelect: run((v) => insertSnippet(v, SNIPPETS.title)) },
+		{ kind: 'separator' },
+		{ label: 'Toggle comment', shortcut: 'Ctrl+/', onSelect: run(toggleComment) }
+	];
+
+	$effect(() => {
+		if (!symbolsOpen) return;
+		const close = (e: PointerEvent) => {
+			if (symRoot && !symRoot.contains(e.target as Node)) symbolsOpen = false;
+		};
+		document.addEventListener('pointerdown', close, true);
+		return () => document.removeEventListener('pointerdown', close, true);
+	});
+</script>
+
+<div class="toolbar" role="toolbar" aria-label="Formatting" class:disabled>
+	<div class="group opt-1">
+		<button class="icon-btn" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!view} onclick={run((v) => undo(v))}><Icon name="undo" /></button>
+		<button class="icon-btn" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!view} onclick={run((v) => redo(v))}><Icon name="redo" /></button>
+	</div>
+	<span class="sep opt-1"></span>
+	<Menu items={styleItems} label="Paragraph style" triggerClass="btn ghost style-btn" disabled={!view}>
+		{#snippet trigger()}
+			<span class="style-label">{heading ? STYLE_LABEL[heading] : 'Normal text'}</span>
+			<Icon name="chevron-down" size={13} />
+		{/snippet}
+	</Menu>
+	<span class="sep"></span>
+	<div class="group">
+		<button class="icon-btn" title="Bold (Ctrl+B)" aria-label="Bold" disabled={!view} onclick={run((v) => wrap(v, '\\textbf{', '}'))}><Icon name="bold" /></button>
+		<button class="icon-btn" title="Italic (Ctrl+I)" aria-label="Italic" disabled={!view} onclick={run((v) => wrap(v, '\\textit{', '}'))}><Icon name="italic" /></button>
+	</div>
+	<span class="sep"></span>
+	<div class="group">
+		<Menu items={mathItems} label="Insert math" triggerClass="icon-btn" disabled={!view} title="Insert math">
+			{#snippet trigger()}<Icon name="sigma" />{/snippet}
+		</Menu>
+		<div class="sym-root" bind:this={symRoot}>
+			<button
+				class="icon-btn"
+				title="Insert symbol"
+				aria-label="Insert symbol"
+				aria-haspopup="dialog"
+				aria-expanded={symbolsOpen}
+				disabled={!view}
+				onclick={() => (symbolsOpen = !symbolsOpen)}><Icon name="omega" /></button
+			>
+			{#if symbolsOpen}
+				<div class="symbols" role="dialog" aria-label="Symbols">
+					{#each SYMBOLS as s (s.tex)}
+						<button
+							title={s.tex}
+							onclick={() => {
+								if (view) insertSnippet(view, `${s.tex}${s.tex.endsWith('{}') ? '' : ' '}|`.replace('{}|', '{|}'));
+								symbolsOpen = false;
+							}}>{s.label}</button
+						>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	</div>
+	<span class="sep opt-2"></span>
+	<div class="group opt-2">
+		<button class="icon-btn" title="Insert link" aria-label="Insert link" disabled={!view} onclick={run((v) => insertSnippet(v, SNIPPETS.link))}><Icon name="link" /></button>
+		<button class="icon-btn" title="Insert cross reference" aria-label="Insert cross reference" disabled={!view} onclick={run((v) => insertSnippet(v, SNIPPETS.ref))}><Icon name="at" /></button>
+		<button class="icon-btn" title="Insert citation" aria-label="Insert citation" disabled={!view} onclick={run((v) => insertSnippet(v, SNIPPETS.cite))}><Icon name="quote" /></button>
+	</div>
+	<span class="sep opt-3"></span>
+	<div class="group opt-3">
+		<button class="icon-btn" title="Insert figure" aria-label="Insert figure" disabled={!view} onclick={run((v) => insertSnippet(v, SNIPPETS.figure))}><Icon name="image" /></button>
+		<button class="icon-btn" title="Insert table" aria-label="Insert table" disabled={!view} onclick={run((v) => insertSnippet(v, SNIPPETS.table))}><Icon name="table" /></button>
+		<button class="icon-btn" title="Bulleted list" aria-label="Bulleted list" disabled={!view} onclick={run((v) => insertList(v, 'itemize'))}><Icon name="list" /></button>
+		<button class="icon-btn" title="Numbered list" aria-label="Numbered list" disabled={!view} onclick={run((v) => insertList(v, 'enumerate'))}><Icon name="list-ordered" /></button>
+	</div>
+	{#if onComment}
+		<span class="sep opt-2"></span>
+		<button class="icon-btn opt-2" title="Add comment on selection" aria-label="Add comment" disabled={!view} onclick={onComment}><Icon name="quote" /></button>
+	{/if}
+	<Menu items={moreItems} label="More editor toolbar items" triggerClass="icon-btn" disabled={!view} title="More">
+		{#snippet trigger()}<Icon name="more" />{/snippet}
+	</Menu>
+	<span class="grow"></span>
+	<button class="icon-btn" title="Find and replace (Ctrl+F)" aria-label="Find and replace" disabled={!view} onclick={run((v) => openSearchPanel(v))}><Icon name="search" /></button>
+</div>
+
+<style>
+	.toolbar {
+		container-type: inline-size;
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		height: var(--toolbar-h);
+		padding: 0 var(--space-2);
+		border-bottom: 1px solid var(--c-border);
+		background: var(--c-surface);
+		min-width: 0;
+	}
+	.toolbar.disabled {
+		opacity: 0.6;
+		pointer-events: none;
+	}
+	.group {
+		display: flex;
+		gap: 1px;
+	}
+	.sep {
+		width: 1px;
+		height: 18px;
+		margin: 0 4px;
+		background: var(--c-border);
+	}
+	.grow {
+		flex: 1;
+	}
+	.toolbar :global(.style-btn) {
+		height: 28px;
+		padding: 0 var(--space-2);
+		gap: 4px;
+		font-size: 12.5px;
+		min-width: 118px;
+		justify-content: space-between;
+	}
+	.style-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.sym-root {
+		position: relative;
+	}
+	.symbols {
+		position: absolute;
+		top: calc(100% + 4px);
+		left: 0;
+		z-index: var(--z-menu);
+		display: grid;
+		grid-template-columns: repeat(8, 32px);
+		gap: 2px;
+		padding: var(--space-2);
+		background: var(--c-panel);
+		border: 1px solid var(--c-border);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-lg);
+	}
+	.symbols button {
+		height: 32px;
+		border: none;
+		border-radius: var(--radius-sm);
+		background: none;
+		font-family: var(--font-display);
+		font-size: 16px;
+	}
+	.symbols button:hover {
+		background: var(--c-primary-soft);
+		color: var(--c-primary-text);
+	}
+	@container (max-width: 560px) {
+		.opt-3 {
+			display: none;
+		}
+	}
+	@container (max-width: 440px) {
+		.opt-2 {
+			display: none;
+		}
+	}
+	@container (max-width: 400px) {
+		.opt-1 {
+			display: none;
+		}
+		.toolbar :global(.style-btn) {
+			min-width: 0;
+		}
+	}
+</style>

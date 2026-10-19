@@ -98,17 +98,23 @@ impl WorkerConfig {
         // Prefer the direct TeX Live path: on this VM the `nobody` user cannot
         // traverse group-permissioned symlink farms (e.g. ~/.local/bin), but
         // the TeX Live tree itself is world-readable by design.
-        let xelatex = [
-            "/home/hatch/texlive/2026/bin/x86_64-linux/xelatex",
-            "/home/hatch/.local/bin/xelatex",
-        ]
-        .into_iter()
-        .find(|p| Path::new(p).exists())
-        .unwrap_or_else(|| {
-            eprintln!("FATAL: no xelatex binary found");
-            std::process::exit(1);
-        })
-        .to_string();
+        // THOTEX_XELATEX pins the binary (e.g. inside a container image).
+        let pinned = std::env::var("THOTEX_XELATEX")
+            .ok()
+            .filter(|p| !p.is_empty());
+        let xelatex = pinned
+            .as_deref()
+            .into_iter()
+            .chain([
+                "/home/hatch/texlive/2026/bin/x86_64-linux/xelatex",
+                "/home/hatch/.local/bin/xelatex",
+            ])
+            .find(|p| Path::new(p).exists())
+            .unwrap_or_else(|| {
+                eprintln!("FATAL: no xelatex binary found");
+                std::process::exit(1);
+            })
+            .to_string();
 
         let setpriv = "/usr/bin/setpriv".to_string();
         let priv_drop = match (Path::new(&setpriv).exists(), resolve_nobody()) {
@@ -130,8 +136,9 @@ impl WorkerConfig {
             xelatex,
             setpriv,
             priv_drop,
-            work_root: WORK_ROOT.to_string(),
-            artifacts_root: ARTIFACTS_ROOT.to_string(),
+            work_root: std::env::var("THOTEX_WORK_ROOT").unwrap_or_else(|_| WORK_ROOT.to_string()),
+            artifacts_root: std::env::var("THOTEX_ARTIFACTS_DIR")
+                .unwrap_or_else(|_| ARTIFACTS_ROOT.to_string()),
         }
     }
 }

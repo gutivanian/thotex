@@ -1,13 +1,17 @@
-//! Project file endpoints: list / read / upsert / delete, owner-scoped.
+//! Project file endpoints: list / read / upsert / delete / rename, plus raw
+//! (binary) upload and download. Access is role-checked (see `access`).
 //!
 //! Files are the compilation inputs. The worker snapshots them into an
-//! isolated directory at build time; the API never executes them.
+//! isolated directory at build time; the API never executes them. Every
+//! write runs in a transaction tagged with the acting user so the history
+//! trigger can attribute the version it records.
 
 use axum::{
-    extract::{Path, Query, State},
-    http::StatusCode,
-    response::Json,
-    routing::get,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{header, StatusCode},
+    response::{IntoResponse, Json, Response},
+    routing::{get, post},
     Router,
 };
 use chrono::{DateTime, Utc};
@@ -15,12 +19,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::{auth::AuthUser, error::ApiError, AppState};
+use crate::{
+    access::{require_read, require_write, set_actor},
+    auth::AuthUser,
+    error::ApiError,
+    AppState,
+};
 
-/// Max file content accepted by PUT, in bytes.
+/// Max text file content accepted by PUT, in bytes.
 const MAX_CONTENT_BYTES: usize = 1_048_576; // 1 MiB
+/// Max binary upload, in bytes.
+const MAX_BINARY_BYTES: usize = 10 * 1_048_576; // 10 MiB
 /// Max files stored per project.
-const MAX_FILES_PER_PROJECT: i64 = 50;
+const MAX_FILES_PER_PROJECT: i64 = 200;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -29,28 +40,22 @@ pub fn routes() -> Router<AppState> {
             get(list_files).put(upsert_file).delete(delete_file),
         )
         .route("/projects/{id}/files/content", get(get_file_content))
+        .route("/projects/{id}/files/rename", post(rename_file))
+        .route(
+            "/projects/{id}/files/raw",
+            get(get_raw)
+                .put(upload_raw)
+                .layer(DefaultBodyLimit::max(MAX_BINARY_BYTES + 1024)),
+        )
 }
 
 #[derive(Serialize)]
 struct FileDto {
     path: String,
     updated_at: DateTime<Utc>,
-}
-
-/// Owner check shared by every handler: non-owners get the same 404 as a
-/// nonexistent project, so project existence is never leaked.
-async fn require_owner(state: &AppState, user_id: Uuid, project_id: Uuid) -> Result<(), ApiError> {
-    let exists: Option<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM projects WHERE id = $1 AND owner_id = $2")
-            .bind(project_id)
-            .bind(user_id)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
-    match exists {
-        Some(_) => Ok(()),
-        None => Err(ApiError::not_found("project")),
-    }
+    binary: bool,
+    size: i64,
+    mime: Option<String>,
 }
 
 fn valid_path(raw: &str) -> Result<String, ApiError> {
@@ -58,23 +63,53 @@ fn valid_path(raw: &str) -> Result<String, ApiError> {
         .map_err(|e| ApiError::bad_request("INVALID_PATH", format!("invalid path: {e}")))
 }
 
+/// Best-effort content type from the extension (for raw downloads/previews).
+fn mime_for(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "eps" | "ps" => "application/postscript",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// path, updated_at, is_binary, size, mime
+type FileRow = (String, DateTime<Utc>, bool, i64, Option<String>);
+
 async fn list_files(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(project_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_owner(&state, auth.user_id, project_id).await?;
+    require_read(&state, auth.user_id, project_id).await?;
 
-    let rows: Vec<(String, DateTime<Utc>)> =
-        sqlx::query_as("SELECT path, updated_at FROM files WHERE project_id = $1 ORDER BY path")
-            .bind(project_id)
-            .fetch_all(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
+    let rows: Vec<FileRow> = sqlx::query_as(
+        "SELECT path, updated_at, content_bytes IS NOT NULL,
+                COALESCE(octet_length(content_bytes), octet_length(content))::bigint, mime
+         FROM files WHERE project_id = $1 ORDER BY path",
+    )
+    .bind(project_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
 
     let files: Vec<FileDto> = rows
         .into_iter()
-        .map(|(path, updated_at)| FileDto { path, updated_at })
+        .map(|(path, updated_at, binary, size, mime)| FileDto {
+            path,
+            updated_at,
+            binary,
+            size,
+            mime,
+        })
         .collect();
 
     Ok(Json(json!({ "data": { "files": files } })))
@@ -91,20 +126,25 @@ async fn get_file_content(
     Path(project_id): Path<Uuid>,
     Query(query): Query<PathQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_owner(&state, auth.user_id, project_id).await?;
+    require_read(&state, auth.user_id, project_id).await?;
     let path = valid_path(&query.path)?;
 
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT content FROM files WHERE project_id = $1 AND path = $2")
-            .bind(project_id)
-            .bind(&path)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
+    let row: Option<(String, bool, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT content, content_bytes IS NOT NULL, updated_at FROM files WHERE project_id = $1 AND path = $2",
+    )
+    .bind(project_id)
+    .bind(&path)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
 
     match row {
-        Some((content,)) => Ok(Json(
-            json!({ "data": { "path": path, "content": content } }),
+        Some((_, true, _)) => Err(ApiError::bad_request(
+            "BINARY_FILE",
+            "this is a binary file; fetch it from /files/raw",
+        )),
+        Some((content, false, updated_at)) => Ok(Json(
+            json!({ "data": { "path": path, "content": content, "updated_at": updated_at } }),
         )),
         None => Err(ApiError::not_found("file")),
     }
@@ -115,6 +155,53 @@ struct UpsertFileRequest {
     path: String,
     #[serde(default)]
     content: String,
+    /// The `updated_at` the client last saw. When present and the stored file
+    /// is newer (someone else saved in between), the write is refused with
+    /// 409 STALE_WRITE instead of silently overwriting their change.
+    #[serde(default)]
+    base_updated_at: Option<DateTime<Utc>>,
+}
+
+/// Insert or update a file inside `tx`, honouring the per-project file limit.
+/// Returns None when the limit would be exceeded by a new path.
+async fn write_file(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    path: &str,
+    content: &str,
+    bytes: Option<&[u8]>,
+    mime: Option<&str>,
+) -> Result<Option<(String, DateTime<Utc>)>, ApiError> {
+    // The INSERT only fires when the project has fewer than the limit, or
+    // when the path already exists (a pure update, no new file).
+    sqlx::query_as(
+        "WITH cnt AS (
+             SELECT COUNT(*) AS n FROM files WHERE project_id = $1
+         )
+         INSERT INTO files (project_id, path, content, content_bytes, mime, updated_at)
+         SELECT $1, $2, $3, $4, $5, now() FROM cnt
+         WHERE cnt.n < $6 OR EXISTS (SELECT 1 FROM files WHERE project_id = $1 AND path = $2)
+         ON CONFLICT (project_id, path)
+         DO UPDATE SET content = EXCLUDED.content, content_bytes = EXCLUDED.content_bytes,
+                       mime = EXCLUDED.mime, updated_at = now()
+         RETURNING path, updated_at",
+    )
+    .bind(project_id)
+    .bind(path)
+    .bind(content)
+    .bind(bytes)
+    .bind(mime)
+    .bind(MAX_FILES_PER_PROJECT)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ApiError::internal)
+}
+
+fn too_many_files() -> ApiError {
+    ApiError::bad_request(
+        "TOO_MANY_FILES",
+        format!("at most {MAX_FILES_PER_PROJECT} files per project"),
+    )
 }
 
 async fn upsert_file(
@@ -123,7 +210,7 @@ async fn upsert_file(
     Path(project_id): Path<Uuid>,
     Json(body): Json<UpsertFileRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    require_owner(&state, auth.user_id, project_id).await?;
+    require_write(&state, auth.user_id, project_id).await?;
     let path = valid_path(&body.path)?;
 
     if body.content.len() > MAX_CONTENT_BYTES {
@@ -133,37 +220,36 @@ async fn upsert_file(
         ));
     }
 
-    // Atomic upsert guarded by the per-project file limit: the INSERT only
-    // fires when the project has fewer than MAX_FILES_PER_PROJECT files, or
-    // when the path already exists (a pure update, no new file).
-    let row: Option<(String, DateTime<Utc>)> = sqlx::query_as(
-        "WITH cnt AS (
-             SELECT COUNT(*) AS n FROM files WHERE project_id = $1
-         )
-         INSERT INTO files (project_id, path, content, updated_at)
-         SELECT $1, $2, $3, now() FROM cnt
-         WHERE cnt.n < $4 OR EXISTS (SELECT 1 FROM files WHERE project_id = $1 AND path = $2)
-         ON CONFLICT (project_id, path)
-         DO UPDATE SET content = EXCLUDED.content, updated_at = now()
-         RETURNING path, updated_at",
-    )
-    .bind(project_id)
-    .bind(&path)
-    .bind(&body.content)
-    .bind(MAX_FILES_PER_PROJECT)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(ApiError::internal)?;
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    set_actor(&mut tx, auth.user_id).await?;
+    if let Some(base) = body.base_updated_at {
+        let current: Option<(DateTime<Utc>,)> = sqlx::query_as(
+            "SELECT updated_at FROM files WHERE project_id = $1 AND path = $2 FOR UPDATE",
+        )
+        .bind(project_id)
+        .bind(&path)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+        // Timestamps round-trip through JSON at microsecond precision.
+        if let Some((now,)) = current {
+            if (now - base).num_microseconds().unwrap_or(i64::MAX) > 1 {
+                return Err(ApiError::conflict(
+                    "STALE_WRITE",
+                    "this file was changed by someone else since you opened it",
+                ));
+            }
+        }
+    }
+    let row = write_file(&mut tx, project_id, &path, &body.content, None, None).await?;
+    tx.commit().await.map_err(ApiError::internal)?;
 
     match row {
         Some((path, updated_at)) => Ok((
             StatusCode::OK,
             Json(json!({ "data": { "path": path, "updated_at": updated_at } })),
         )),
-        None => Err(ApiError::bad_request(
-            "TOO_MANY_FILES",
-            format!("at most {MAX_FILES_PER_PROJECT} files per project"),
-        )),
+        None => Err(too_many_files()),
     }
 }
 
@@ -173,15 +259,161 @@ async fn delete_file(
     Path(project_id): Path<Uuid>,
     Query(query): Query<PathQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    require_owner(&state, auth.user_id, project_id).await?;
+    require_write(&state, auth.user_id, project_id).await?;
     let path = valid_path(&query.path)?;
 
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    set_actor(&mut tx, auth.user_id).await?;
     sqlx::query("DELETE FROM files WHERE project_id = $1 AND path = $2")
         .bind(project_id)
         .bind(&path)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
 
     Ok(Json(json!({ "data": { "path": path, "deleted": true } })))
+}
+
+#[derive(Deserialize)]
+struct RenameRequest {
+    from: String,
+    to: String,
+}
+
+/// Rename (move) a file. History and comments follow the file.
+async fn rename_file(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    Json(body): Json<RenameRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_write(&state, auth.user_id, project_id).await?;
+    let from = valid_path(&body.from)?;
+    let to = valid_path(&body.to)?;
+    if from == to {
+        return Ok(Json(json!({ "data": { "path": to } })));
+    }
+
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    set_actor(&mut tx, auth.user_id).await?;
+    let moved = sqlx::query(
+        "UPDATE files SET path = $3, updated_at = now() WHERE project_id = $1 AND path = $2",
+    )
+    .bind(project_id)
+    .bind(&from)
+    .bind(&to)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| {
+        if e.as_database_error()
+            .and_then(|d| d.code())
+            .is_some_and(|c| c == "23505")
+        {
+            ApiError::conflict("PATH_EXISTS", "a file with that path already exists")
+        } else {
+            ApiError::internal(e)
+        }
+    })?;
+    if moved.rows_affected() == 0 {
+        return Err(ApiError::not_found("file"));
+    }
+    for table in ["file_versions", "comments"] {
+        sqlx::query(&format!(
+            "UPDATE {table} SET path = $3 WHERE project_id = $1 AND path = $2"
+        ))
+        .bind(project_id)
+        .bind(&from)
+        .bind(&to)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    }
+    tx.commit().await.map_err(ApiError::internal)?;
+
+    Ok(Json(json!({ "data": { "path": to } })))
+}
+
+/// Download a file's bytes (binary files as stored, text files as UTF-8).
+async fn get_raw(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    Query(query): Query<PathQuery>,
+) -> Result<Response, ApiError> {
+    require_read(&state, auth.user_id, project_id).await?;
+    let path = valid_path(&query.path)?;
+
+    let row: Option<(String, Option<Vec<u8>>, Option<String>)> = sqlx::query_as(
+        "SELECT content, content_bytes, mime FROM files WHERE project_id = $1 AND path = $2",
+    )
+    .bind(project_id)
+    .bind(&path)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let Some((content, bytes, mime)) = row else {
+        return Err(ApiError::not_found("file"));
+    };
+    let (body, ctype) = match bytes {
+        Some(b) => (b, mime.unwrap_or_else(|| mime_for(&path).to_string())),
+        None => (
+            content.into_bytes(),
+            "text/plain; charset=utf-8".to_string(),
+        ),
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, ctype),
+            (header::CACHE_CONTROL, "private, no-store".to_string()),
+            // Never let an uploaded SVG/HTML run as a page on this origin.
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
+                    .to_string(),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+/// Upload raw bytes as a binary file (`PUT /files/raw?path=…`).
+async fn upload_raw(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    Query(query): Query<PathQuery>,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_write(&state, auth.user_id, project_id).await?;
+    let path = valid_path(&query.path)?;
+    if body.len() > MAX_BINARY_BYTES {
+        return Err(ApiError::bad_request(
+            "FILE_TOO_LARGE",
+            format!("upload exceeds {MAX_BINARY_BYTES} bytes"),
+        ));
+    }
+
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    set_actor(&mut tx, auth.user_id).await?;
+    let row = write_file(
+        &mut tx,
+        project_id,
+        &path,
+        "",
+        Some(&body),
+        Some(mime_for(&path)),
+    )
+    .await?;
+    tx.commit().await.map_err(ApiError::internal)?;
+
+    match row {
+        Some((path, updated_at)) => Ok(Json(
+            json!({ "data": { "path": path, "updated_at": updated_at, "size": body.len() } }),
+        )),
+        None => Err(too_many_files()),
+    }
 }

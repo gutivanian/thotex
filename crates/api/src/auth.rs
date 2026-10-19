@@ -11,7 +11,7 @@ use axum::{
     extract::{FromRequestParts, State},
     http::{header::AUTHORIZATION, request::Parts},
     response::Json,
-    routing::post,
+    routing::{get, post},
     Router,
 };
 use chrono::{Duration, Utc};
@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
+        .route("/auth/me", get(me).patch(update_me))
 }
 
 /// Authenticated user identity extracted from `Authorization: Bearer <token>`.
@@ -71,6 +72,8 @@ impl FromRequestParts<AppState> for AuthUser {
 struct RegisterRequest {
     email: String,
     password: String,
+    #[serde(default)]
+    display_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -105,19 +108,21 @@ async fn register(
         .map_err(|e| ApiError::internal(format!("hashing task failed: {e}")))?
         .map_err(|e| ApiError::internal(format!("hashing failed: {e}")))?;
 
-    let row: (Uuid,) =
-        sqlx::query_as("INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id")
-            .bind(&email)
-            .bind(&password_hash)
-            .fetch_one(&state.pool)
-            .await
-            .map_err(|e| {
-                if is_unique_violation(&e) {
-                    ApiError::conflict("EMAIL_TAKEN", "email already registered")
-                } else {
-                    ApiError::internal(e)
-                }
-            })?;
+    let row: (Uuid,) = sqlx::query_as(
+        "INSERT INTO users (email, password_hash, display_name) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(&email)
+    .bind(&password_hash)
+    .bind(clean_display_name(body.display_name.as_deref()))
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| {
+        if is_unique_violation(&e) {
+            ApiError::conflict("EMAIL_TAKEN", "email already registered")
+        } else {
+            ApiError::internal(e)
+        }
+    })?;
 
     Ok((
         axum::http::StatusCode::CREATED,
@@ -178,6 +183,53 @@ async fn login(
         .map_err(ApiError::internal)?;
 
     Ok(Json(LoginResponse { token, user_id }))
+}
+
+#[derive(Serialize)]
+struct MeResponse {
+    user_id: Uuid,
+    email: String,
+    display_name: Option<String>,
+}
+
+async fn me(State(state): State<AppState>, auth: AuthUser) -> Result<Json<MeResponse>, ApiError> {
+    let (email, display_name): (String, Option<String>) =
+        sqlx::query_as("SELECT email, display_name FROM users WHERE id = $1")
+            .bind(auth.user_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    Ok(Json(MeResponse {
+        user_id: auth.user_id,
+        email,
+        display_name,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UpdateMeRequest {
+    display_name: Option<String>,
+}
+
+async fn update_me(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<UpdateMeRequest>,
+) -> Result<Json<MeResponse>, ApiError> {
+    sqlx::query("UPDATE users SET display_name = $2 WHERE id = $1")
+        .bind(auth.user_id)
+        .bind(clean_display_name(body.display_name.as_deref()))
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    me(State(state), auth).await
+}
+
+/// Trimmed display name, at most 80 characters; empty means none.
+fn clean_display_name(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(80).collect())
 }
 
 fn normalize_email(email: &str) -> String {

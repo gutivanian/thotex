@@ -1,0 +1,78 @@
+/**
+ * Per-viewer UI preferences (theme, editor and compile settings, layout),
+ * persisted in localStorage. Exposed as a single reactive object.
+ */
+
+export type ThemeChoice = 'system' | 'light' | 'dark';
+export type LayoutMode = 'split' | 'editor' | 'pdf';
+
+export interface Prefs {
+	theme: ThemeChoice;
+	fontSize: number;
+	lineWrapping: boolean;
+	autoComplete: boolean;
+	closeBrackets: boolean;
+	codeCheck: boolean;
+	autoCompile: boolean;
+	layout: LayoutMode;
+	fileTreeWidth: number;
+	pdfWidthPct: number;
+	pdfInvert: boolean;
+}
+
+const KEY = 'thotex_prefs';
+
+const DEFAULTS: Prefs = {
+	theme: 'system',
+	fontSize: 14,
+	lineWrapping: true,
+	autoComplete: true,
+	closeBrackets: true,
+	codeCheck: false,
+	autoCompile: false,
+	layout: 'split',
+	fileTreeWidth: 240,
+	pdfWidthPct: 46,
+	pdfInvert: false
+};
+
+function load(): Prefs {
+	try {
+		const raw = localStorage.getItem(KEY);
+		if (raw) return { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Prefs>) };
+	} catch {
+		/* storage unavailable or corrupt — use defaults */
+	}
+	return { ...DEFAULTS };
+}
+
+export const prefs = $state<Prefs>(load());
+
+export function savePrefs(): void {
+	try {
+		localStorage.setItem(KEY, JSON.stringify(prefs));
+	} catch {
+		/* ignore */
+	}
+}
+
+export function applyTheme(): void {
+	document.documentElement.dataset.theme = prefs.theme;
+}
+
+export function setTheme(t: ThemeChoice): void {
+	prefs.theme = t;
+	applyTheme();
+	savePrefs();
+}
+
+/** Whether the effective theme (after resolving "system") is dark. */
+export function isDark(): boolean {
+	if (prefs.theme === 'dark') return true;
+	if (prefs.theme === 'light') return false;
+	return typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+export function cycleTheme(): void {
+	setTheme(prefs.theme === 'system' ? 'light' : prefs.theme === 'light' ? 'dark' : 'system');
+}

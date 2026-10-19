@@ -279,6 +279,11 @@ Acceptance criteria:
 
 ## 1.4 Authorization and workspaces — `NOT_STARTED` (deferred, ADR-016)
 
+> **Update (2026-10-19; end-to-end checked on the local Docker stack with owner/editor/viewer accounts):** project-level sharing is implemented without
+> workspaces: `project_members` (editor/viewer), link sharing, and role checks
+> in every project route and in the collaboration service. Workspaces remain
+> deferred. See `docs/API.md` Appendix A and `migrations/004_collaboration.sql`.
+
 The executed Phase 1 uses an **owner-only** model: every protected route checks
 `projects.owner_id = sessions.user_id`; non-owners get `404`. Workspace roles
 (owner/admin/editor/viewer), membership, invitations, and sharing are
@@ -337,11 +342,11 @@ carried to Phase 2.
 ## 2.1 Editor integration — basics `VERIFIED`
 
 - [x] Integrate CodeMirror 6. → `LatexEditor.svelte` with mount/destroy lifecycle.
-- [ ] Configure LaTeX syntax highlighting. → `NOT_STARTED` (plain text editing verified; highlighting not confirmed).
+- [x] Configure LaTeX syntax highlighting. → `codemirror-lang-latex` + Carmine-token highlight style, autocomplete, folding, optional linting (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
 - [x] Add line numbers and source navigation. → Line numbers present.
-- [ ] Implement search and replace. → `NOT_STARTED`.
-- [ ] Implement editor keyboard shortcuts. → `NOT_STARTED` (except Ctrl+S save).
-- [ ] Support opening multiple project files. → Single active file per editor view; multi-file via file explorer selection.
+- [x] Implement search and replace. → In-file find/replace (`@codemirror/search`) and project-wide search panel (case / regex / whole word) (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
+- [x] Implement editor keyboard shortcuts. → Ctrl+Enter compile, Ctrl+S, Ctrl+B/I, Ctrl+/, Ctrl+Shift+F/M/E; reference in Help → Keyboard shortcuts (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
+- [x] Support opening multiple project files. → Editor tabs with a per-file buffer, so unsaved edits survive tab switches; autosave after 1.2 s idle (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
 - [x] Display synchronization and saving status. → Dirty indicator; "Go live" collab state.
 - [x] Add appropriate error states. → Auth-failure + invalid-path states surfaced.
 
@@ -357,7 +362,7 @@ Acceptance criteria:
 - [x] Authenticate collaboration connections. → `onAuthenticate`: SHA-256(token) → `sessions` (unexpired) → `projects.owner_id`. 8/8 auth matrix incl. garbage token, expired, forged docName.
 - [x] Authorize project and document access. → Owner-only (ADR-016). Role-based auth → `NOT_STARTED`.
 - [x] Implement collaborative editing. → 2-client concurrent + overlapping edits converge; `y-codemirror.next` binding.
-- [ ] Implement presence indicators. → `NOT_STARTED` (awareness channel exists, no UI).
+- [~] Implement presence indicators. → Partial: live cursors carry each user's display name and colour via Yjs awareness; no avatar list yet (2026-10-19; end-to-end checked on the local Docker stack with owner/editor/viewer accounts).
 - [ ] Implement collaborative cursors where supported. → `NOT_STARTED`.
 - [x] Handle reconnects and stale connections. → Re-auth on reconnect; restart recovery from PG verified.
 - [x] Apply message and connection limits. → 1 MB WS frame, 2 MB document cap, 60 s idle timeout.
@@ -387,11 +392,11 @@ Acceptance criteria:
 ## 2.4 Editor workspace UI — basics `VERIFIED`
 
 - [x] Implement the file explorer. → `FileTree.svelte` + `NewFileDialog.svelte`.
-- [ ] Implement editor tabs. → `NOT_STARTED` (single active file).
-- [ ] Implement resizable editor and side panels. → `NOT_STARTED` (fixed layout).
-- [ ] Display collaborator presence. → `NOT_STARTED`.
+- [x] Implement editor tabs. → Tab strip with dirty dots and close buttons (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
+- [x] Implement resizable editor and side panels. → Pointer + keyboard splitters; widths persisted per browser; Split / Editor only / PDF only / Focus mode (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
+- [~] Display collaborator presence. → Partial: named remote cursors in live mode (2026-10-19; end-to-end checked on the local Docker stack with owner/editor/viewer accounts).
 - [x] Display file-level errors where available. → Diagnostics panel shows `error_code` + log tail.
-- [ ] Test responsive and keyboard interactions. → `NOT_STARTED`.
+- [ ] Test responsive and keyboard interactions. → Partially: 390 px and 1440 px layouts checked in a headless browser (mock API); no formal keyboard/a11y audit yet.
 
 ### Phase 2 exit gate — PARTIALLY MET
 

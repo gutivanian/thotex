@@ -1,0 +1,65 @@
+# ThoTeX local stack: Postgres + API (SPA on :3008) + worker + collab.
+#   docker compose -f deploy/dev/compose.yml up -d --build
+# Migrations in /migrations run automatically on the first start of an empty
+# database volume. See deploy/dev/README.md.
+
+name: thotex-dev
+
+x-db-url: &db_url postgres://thotex:${THOTEX_DB_PASSWORD:-thotex-dev}@db:5432/thotex
+
+services:
+  db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: thotex
+      POSTGRES_PASSWORD: ${THOTEX_DB_PASSWORD:-thotex-dev}
+      POSTGRES_DB: thotex
+    volumes:
+      - db:/var/lib/postgresql/data
+      - ../../migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U thotex -d thotex"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build: { context: ../.., dockerfile: deploy/dev/Dockerfile, target: api }
+    environment:
+      DATABASE_URL: *db_url
+      THOTEX_BIND: 0.0.0.0:${THOTEX_PORT:-3008}
+      THOTEX_ARTIFACTS_DIR: /data/artifacts
+      THOTEX_CORS_ORIGINS: http://localhost:${THOTEX_PORT:-3008},http://127.0.0.1:${THOTEX_PORT:-3008}
+      COLLAB_UPSTREAM: collab:1234
+    ports:
+      - "${THOTEX_PORT:-3008}:${THOTEX_PORT:-3008}"
+    volumes:
+      - artifacts:/data/artifacts:ro
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    build: { context: ../.., dockerfile: deploy/dev/Dockerfile, target: worker }
+    environment:
+      DATABASE_URL: *db_url
+      THOTEX_WORK_ROOT: /data/work
+      THOTEX_ARTIFACTS_DIR: /data/artifacts
+    volumes:
+      - artifacts:/data/artifacts
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  collab:
+    build: { context: ../.., dockerfile: deploy/dev/Dockerfile, target: collab }
+    environment:
+      DATABASE_URL: *db_url
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  db:
+  artifacts:
