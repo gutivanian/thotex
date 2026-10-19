@@ -66,15 +66,16 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     }
 
     // --- Snapshot: materialize the project's files from the database. ---
-    let files: Vec<(String, String)> =
-        sqlx::query_as("SELECT path, content FROM files WHERE project_id = $1")
+    // Binary files (images, PDFs) carry their bytes in content_bytes.
+    let files: Vec<(String, String, Option<Vec<u8>>)> =
+        sqlx::query_as("SELECT path, content, content_bytes FROM files WHERE project_id = $1")
             .bind(job.project_id)
             .fetch_all(pool)
             .await
             .map_err(|e| format!("load files: {e}"))?;
 
     let mut written = 0usize;
-    for (path, content) in &files {
+    for (path, content, bytes) in &files {
         let rel = match thotex_common::validate_relative_path(path) {
             Ok(p) => p,
             Err(e) => {
@@ -97,7 +98,8 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
                 .await
                 .map_err(|e| format!("mkdir parent: {e}"))?;
         }
-        tokio::fs::write(&dest, content)
+        let data: &[u8] = bytes.as_deref().unwrap_or(content.as_bytes());
+        tokio::fs::write(&dest, data)
             .await
             .map_err(|e| format!("write {rel}: {e}"))?;
         written += 1;
@@ -116,12 +118,15 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
 
     // Content hash of the exact inputs compiled (sorted path + content).
     let mut hasher = Sha256::new();
-    let mut sorted: Vec<(&String, &String)> = files.iter().map(|(p, c)| (p, c)).collect();
+    let mut sorted: Vec<(&String, &[u8])> = files
+        .iter()
+        .map(|(p, c, b)| (p, b.as_deref().unwrap_or(c.as_bytes())))
+        .collect();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
-    for (path, content) in sorted {
+    for (path, data) in sorted {
         hasher.update(path.as_bytes());
         hasher.update(b"\x00");
-        hasher.update(content.as_bytes());
+        hasher.update(data);
         hasher.update(b"\x00");
     }
     let source_hash = hex::encode(hasher.finalize());
@@ -156,21 +161,35 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     }
 
     // --- Spawn the compiler: explicit argv, no shell, own process group. ---
-    let mut child = spawn_compiler(config, &job, &src_dir, &out_dir, &job_dir, drop_privs)
-        .map_err(|e| format!("spawn compiler: {e}"))?;
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let out_reader = tokio::spawn(async move { read_capped(stdout_pipe).await });
-    let err_reader = tokio::spawn(async move { read_capped(stderr_pipe).await });
+    // Like latexmk, rerun (up to MAX_PASSES, within one overall time budget)
+    // while TeX reports that cross-references or labels are not settled yet.
+    // The .aux file persists in the output directory between passes.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(BUILD_TIMEOUT_SECS);
+    let mut pass = 1u32;
+    let (outcome, stdout, stderr) = loop {
+        let mut child = spawn_compiler(config, &job, &src_dir, &out_dir, &job_dir, drop_privs)
+            .map_err(|e| format!("spawn compiler: {e}"))?;
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let out_reader = tokio::spawn(async move { read_capped(stdout_pipe).await });
+        let err_reader = tokio::spawn(async move { read_capped(stderr_pipe).await });
 
-    let (outcome, stdout, stderr) =
-        match supervise(pool, job.id, &mut child, out_reader, err_reader).await {
-            Ok(t) => t,
-            Err(e) => {
-                cleanup(&job_dir).await;
-                return finish_failed(pool, job.id, "WORKER_ERROR", e, String::new()).await;
-            }
-        };
+        let (outcome, stdout, stderr) =
+            match supervise(pool, job.id, &mut child, out_reader, err_reader, deadline).await {
+                Ok(t) => t,
+                Err(e) => {
+                    cleanup(&job_dir).await;
+                    return finish_failed(pool, job.id, "WORKER_ERROR", e, String::new()).await;
+                }
+            };
+        let succeeded = matches!(outcome, Outcome::Exited(status) if status.success());
+        if succeeded && pass < MAX_PASSES && needs_rerun(&stdout, pass) {
+            println!("build {}: pass {pass} asks for a rerun", job.id);
+            pass += 1;
+            continue;
+        }
+        break (outcome, stdout, stderr);
+    };
 
     let mut log = String::from_utf8_lossy(&stdout).into_owned();
     if !stderr.is_empty() {
@@ -362,16 +381,29 @@ fn kill_group(child: &tokio::process::Child) {
     }
 }
 
-/// Supervise a running compiler: wait for exit, enforce the timeout, and
-/// poll for cancellation. Returns the outcome plus captured output.
+/// Most compiler passes per build (first run + reruns for cross-references).
+const MAX_PASSES: u32 = 3;
+
+/// Whether a successful pass left unresolved cross-references behind.
+/// Undefined references only justify one rerun: after the second pass they
+/// are genuinely missing labels, not a missing .aux file.
+fn needs_rerun(stdout: &[u8], pass: u32) -> bool {
+    let log = String::from_utf8_lossy(stdout);
+    log.contains("Rerun to get")
+        || log.contains("Label(s) may have changed")
+        || (pass == 1 && log.contains("There were undefined references"))
+}
+
+/// Supervise a running compiler: wait for exit, enforce the build deadline,
+/// and poll for cancellation. Returns the outcome plus captured output.
 async fn supervise(
     pool: &PgPool,
     build_id: Uuid,
     child: &mut tokio::process::Child,
     out_reader: tokio::task::JoinHandle<Vec<u8>>,
     err_reader: tokio::task::JoinHandle<Vec<u8>>,
+    deadline: tokio::time::Instant,
 ) -> Result<(Outcome, Vec<u8>, Vec<u8>), String> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(BUILD_TIMEOUT_SECS);
     let mut tick = tokio::time::interval(Duration::from_millis(CANCEL_POLL_MS));
 
     let outcome = loop {

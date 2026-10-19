@@ -2,8 +2,18 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { clearSession, getEmail } from '$lib/auth';
-	import { ApiError, listProjects, createProject, saveFileContent } from '$lib/api';
-	import type { Project } from '$lib/types';
+	import {
+		ApiError,
+		listProjects,
+		createProject,
+		saveFileContent,
+		renameProject,
+		deleteProject,
+		removeMember,
+		getMe,
+		updateMe
+	} from '$lib/api';
+	import type { Me, Project } from '$lib/types';
 	import { TEMPLATES, type ProjectTemplate } from '$lib/templates';
 	import { prefs, cycleTheme } from '$lib/prefs.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -14,7 +24,16 @@
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 	let query = $state('');
-	let sortKey = $state<'name' | 'created_at'>('created_at');
+	let sortKey = $state<'name' | 'updated_at'>('updated_at');
+	let view = $state<'all' | 'mine' | 'shared'>('all');
+	let me = $state<Me | null>(null);
+
+	// Rename / delete / profile dialogs
+	let renaming = $state<Project | null>(null);
+	let renameValue = $state('');
+	let deleting = $state<Project | null>(null);
+	let showProfile = $state(false);
+	let profileName = $state('');
 	let sortDir = $state<'asc' | 'desc'>('desc');
 	const email = getEmail();
 
@@ -46,6 +65,7 @@
 		error = null;
 		try {
 			projects = await listProjects();
+			me = await getMe().catch(() => null);
 		} catch (e) {
 			if (!sessionExpired(e)) error = errMsg(e);
 		} finally {
@@ -86,6 +106,57 @@
 		goto('/login');
 	}
 
+	async function doRename() {
+		const p = renaming;
+		const name = renameValue.trim();
+		if (!p || !name) return;
+		try {
+			await renameProject(p.id, name);
+			renaming = null;
+			await load();
+		} catch (e) {
+			if (!sessionExpired(e)) error = errMsg(e);
+		}
+	}
+
+	async function doDelete() {
+		const p = deleting;
+		if (!p) return;
+		try {
+			if (p.role === 'owner') await deleteProject(p.id);
+			else if (me) await removeMember(p.id, me.user_id);
+			deleting = null;
+			await load();
+		} catch (e) {
+			if (!sessionExpired(e)) error = errMsg(e);
+		}
+	}
+
+	async function saveProfile() {
+		try {
+			me = await updateMe(profileName.trim());
+			showProfile = false;
+		} catch (e) {
+			if (!sessionExpired(e)) error = errMsg(e);
+		}
+	}
+
+	function rowMenu(p: Project): MenuItem[] {
+		if (p.role === 'owner') {
+			return [
+				{ label: 'Rename', icon: 'edit', onSelect: () => ((renaming = p), (renameValue = p.name)) },
+				{ kind: 'separator' },
+				{ label: 'Delete', icon: 'trash', onSelect: () => (deleting = p) }
+			];
+		}
+		return [{ label: 'Leave project', icon: 'logout', onSelect: () => (deleting = p) }];
+	}
+
+	function owner(p: Project): string {
+		if (p.role === 'owner' || !p.role) return 'You';
+		return p.owner_name || p.owner_email || '—';
+	}
+
 	function toggleSort(k: typeof sortKey) {
 		if (sortKey === k) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
 		else {
@@ -95,11 +166,12 @@
 	}
 
 	function created(p: Project): string {
-		if (!p.created_at) return '—';
-		const d = new Date(p.created_at);
+		const iso = p.updated_at ?? p.created_at;
+		if (!iso) return '—';
+		const d = new Date(iso);
 		if (Number.isNaN(d.getTime())) return '—';
 		const days = Math.floor((Date.now() - d.getTime()) / 86400000);
-		if (days < 1) return 'Today';
+		if (days < 1) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 		if (days < 2) return 'Yesterday';
 		if (days < 30) return `${days} days ago`;
 		return d.toLocaleDateString(undefined, { dateStyle: 'medium' });
@@ -107,10 +179,13 @@
 
 	const visible = $derived.by(() => {
 		const q = query.trim().toLowerCase();
-		const list = q ? projects.filter((p) => p.name.toLowerCase().includes(q)) : [...projects];
+		const scoped = projects.filter((p) =>
+			view === 'mine' ? (p.role ?? 'owner') === 'owner' : view === 'shared' ? p.role && p.role !== 'owner' : true
+		);
+		const list = q ? scoped.filter((p) => p.name.toLowerCase().includes(q)) : [...scoped];
 		list.sort((a, b) => {
-			const av = sortKey === 'name' ? a.name.toLowerCase() : (a.created_at ?? '');
-			const bv = sortKey === 'name' ? b.name.toLowerCase() : (b.created_at ?? '');
+			const av = sortKey === 'name' ? a.name.toLowerCase() : (a.updated_at ?? a.created_at ?? '');
+			const bv = sortKey === 'name' ? b.name.toLowerCase() : (b.updated_at ?? b.created_at ?? '');
 			const c = av < bv ? -1 : av > bv ? 1 : 0;
 			return sortDir === 'asc' ? c : -c;
 		});
@@ -124,10 +199,20 @@
 		onSelect: () => startNew(t)
 	}));
 
-	const accountItems: MenuItem[] = [
-		{ kind: 'heading', label: email ?? 'Signed in' },
+	const sharedCount = $derived(projects.filter((p) => p.role && p.role !== 'owner').length);
+
+	const accountItems = $derived<MenuItem[]>([
+		{ kind: 'heading', label: me?.display_name ? `${me.display_name} · ${email ?? ''}` : (email ?? 'Signed in') },
+		{
+			label: 'Edit profile',
+			icon: 'edit',
+			onSelect: () => {
+				profileName = me?.display_name ?? '';
+				showProfile = true;
+			}
+		},
 		{ label: 'Sign out', icon: 'logout', onSelect: logout }
-	];
+	]);
 
 	onMount(load);
 </script>
@@ -143,7 +228,9 @@
 			{#snippet trigger()}<Icon name="plus" /> New project{/snippet}
 		</Menu>
 		<nav aria-label="Project lists">
-			<a class="nav-item active" href="/projects" aria-current="page"><Icon name="grid" /> All projects <span class="n">{projects.length}</span></a>
+			<button class="nav-item" class:active={view === 'all'} aria-current={view === 'all' ? 'page' : undefined} onclick={() => (view = 'all')}><Icon name="grid" /> All projects <span class="n">{projects.length}</span></button>
+			<button class="nav-item" class:active={view === 'mine'} aria-current={view === 'mine' ? 'page' : undefined} onclick={() => (view = 'mine')}><Icon name="file-text" /> Your projects <span class="n">{projects.length - sharedCount}</span></button>
+			<button class="nav-item" class:active={view === 'shared'} aria-current={view === 'shared' ? 'page' : undefined} onclick={() => (view = 'shared')}><Icon name="users" /> Shared with you <span class="n">{sharedCount}</span></button>
 		</nav>
 		<span class="grow"></span>
 		<div class="side-foot">
@@ -164,7 +251,7 @@
 		<header class="page-head">
 			<div>
 				<p class="eyebrow">Your workspace</p>
-				<h1>All <span class="ink">projects</span></h1>
+				<h1>{view === 'shared' ? 'Shared with ' : view === 'mine' ? 'Your ' : 'All '}<span class="ink">{view === 'shared' ? 'you' : 'projects'}</span></h1>
 			</div>
 			<div class="mobile-only">
 				<Menu items={newItems} label="New project" triggerClass="btn primary" align="end">
@@ -213,15 +300,27 @@
 					<button class="sort" role="columnheader" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} onclick={() => toggleSort('name')}>
 						Title {#if sortKey === 'name'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}
 					</button>
-					<button class="sort right" role="columnheader" aria-sort={sortKey === 'created_at' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} onclick={() => toggleSort('created_at')}>
-						Created {#if sortKey === 'created_at'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}
+					<span class="sort owner-col" role="columnheader">Owner</span>
+					<button class="sort right" role="columnheader" aria-sort={sortKey === 'updated_at' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} onclick={() => toggleSort('updated_at')}>
+						Last modified {#if sortKey === 'updated_at'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}
 					</button>
+					<span></span>
 				</div>
 				{#each visible as p (p.id)}
-					<a class="tr" role="row" href={`/projects/${encodeURIComponent(p.id)}`}>
-						<span class="title" role="cell"><Icon name="file-text" class="ficon" /> {p.name}</span>
+					<div class="tr row" role="row">
+						<a class="title" role="cell" href={`/projects/${encodeURIComponent(p.id)}`}>
+							<Icon name={p.role && p.role !== 'owner' ? 'users' : 'file-text'} class="ficon" />
+							<span class="pname">{p.name}</span>
+							{#if p.role === 'viewer'}<span class="pill muted">view only</span>{/if}
+						</a>
+						<span class="owner owner-col" role="cell">{owner(p)}</span>
 						<span class="date" role="cell">{created(p)}</span>
-					</a>
+						<span class="actions" role="cell">
+							<Menu items={rowMenu(p)} label={`Actions for ${p.name}`} align="end" triggerClass="icon-btn">
+								{#snippet trigger()}<Icon name="more" size={15} />{/snippet}
+							</Menu>
+						</span>
+					</div>
 				{:else}
 					<p class="none">No projects match “{query}”.</p>
 				{/each}
@@ -246,6 +345,51 @@
 	{#snippet footer()}
 		<button class="btn" onclick={() => (template = null)}>Cancel</button>
 		<button class="btn primary" disabled={creating} onclick={() => void create()}>{creating ? 'Creating…' : 'Create'}</button>
+	{/snippet}
+</Modal>
+
+<Modal open={renaming !== null} title="Rename project" onClose={() => (renaming = null)} width="420px">
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			void doRename();
+		}}
+	>
+		<label for="rname">Project name</label>
+		<input id="rname" class="field" bind:value={renameValue} autocomplete="off" />
+	</form>
+	{#snippet footer()}
+		<button class="btn" onclick={() => (renaming = null)}>Cancel</button>
+		<button class="btn primary" disabled={!renameValue.trim()} onclick={() => void doRename()}>Rename</button>
+	{/snippet}
+</Modal>
+
+<Modal open={deleting !== null} title={deleting?.role === 'owner' ? 'Delete project' : 'Leave project'} onClose={() => (deleting = null)} width="420px">
+	{#if deleting?.role === 'owner'}
+		<p class="confirm">Delete <strong>{deleting?.name}</strong> with all its files, history, comments and chat? Collaborators lose access too. This can’t be undone.</p>
+	{:else}
+		<p class="confirm">Leave <strong>{deleting?.name}</strong>? You’ll need a new invite or link to get back in.</p>
+	{/if}
+	{#snippet footer()}
+		<button class="btn" onclick={() => (deleting = null)}>Cancel</button>
+		<button class="btn danger" onclick={() => void doDelete()}>{deleting?.role === 'owner' ? 'Delete' : 'Leave'}</button>
+	{/snippet}
+</Modal>
+
+<Modal open={showProfile} title="Your profile" onClose={() => (showProfile = false)} width="420px">
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			void saveProfile();
+		}}
+	>
+		<label for="dname">Display name</label>
+		<input id="dname" class="field" bind:value={profileName} placeholder="Ada Lovelace" maxlength="80" autocomplete="name" />
+		<p class="help">Shown to collaborators in chat, comments, history and live cursors.</p>
+	</form>
+	{#snippet footer()}
+		<button class="btn" onclick={() => (showProfile = false)}>Cancel</button>
+		<button class="btn primary" onclick={() => void saveProfile()}>Save</button>
 	{/snippet}
 </Modal>
 
@@ -418,7 +562,7 @@
 	}
 	.tr {
 		display: grid;
-		grid-template-columns: 1fr 160px;
+		grid-template-columns: minmax(0, 1fr) 180px 140px 36px;
 		align-items: center;
 		gap: var(--space-4);
 		min-height: 48px;
@@ -432,11 +576,40 @@
 		border-top: none;
 		background: var(--c-surface);
 	}
-	a.tr:hover {
+	.tr.row:hover {
 		background: var(--c-raised);
 	}
-	a.tr:hover .title {
+	.tr.row:hover .title {
 		color: var(--c-primary-text);
+	}
+	.title {
+		color: inherit;
+		text-decoration: none;
+		align-self: stretch;
+	}
+	.pname {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.owner {
+		font-size: 13px;
+		color: var(--c-muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.actions {
+		justify-self: end;
+	}
+	.nav-item {
+		border: none;
+		background: none;
+		width: 100%;
+		text-align: left;
+		font: inherit;
+	}
+	.confirm {
+		margin: 0;
 	}
 	.sort {
 		display: inline-flex;
@@ -574,7 +747,10 @@
 			padding: var(--space-8) var(--space-4) var(--space-6);
 		}
 		.tr {
-			grid-template-columns: 1fr auto;
+			grid-template-columns: minmax(0, 1fr) auto 36px;
+		}
+		.owner-col {
+			display: none;
 		}
 		.state.hero {
 			padding: var(--space-8) var(--space-5);

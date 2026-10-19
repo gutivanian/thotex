@@ -6,7 +6,17 @@
  * their payloads at the top level. Both are accepted.
  */
 import { getToken } from './auth';
-import type { BuildRecord, Project, ProjectFile } from './types';
+import type {
+	BuildRecord,
+	ChatMessage,
+	Comment,
+	FileVersion,
+	Me,
+	Member,
+	Project,
+	ProjectFile,
+	ShareLink
+} from './types';
 
 const API_URL: string =
 	import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? 'http://127.0.0.1:3001' : '');
@@ -127,6 +137,27 @@ export async function getProject(id: string): Promise<Project> {
 	return request<Project>(`/api/v1/projects/${encodeURIComponent(id)}`);
 }
 
+export async function renameProject(id: string, name: string): Promise<Project> {
+	return request<Project>(`/api/v1/projects/${encodeURIComponent(id)}`, {
+		method: 'PATCH',
+		body: { name }
+	});
+}
+
+export async function deleteProject(id: string): Promise<void> {
+	await request<unknown>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// ---- Account ----
+
+export async function getMe(): Promise<Me> {
+	return request<Me>('/api/v1/auth/me');
+}
+
+export async function updateMe(display_name: string): Promise<Me> {
+	return request<Me>('/api/v1/auth/me', { method: 'PATCH', body: { display_name } });
+}
+
 // ---- Files ----
 
 export async function listFiles(projectId: string): Promise<ProjectFile[]> {
@@ -137,28 +168,213 @@ export async function listFiles(projectId: string): Promise<ProjectFile[]> {
 }
 
 export async function getFileContent(projectId: string, path: string): Promise<string> {
-	const r = await request<{ path: string; content: string }>(
+	return (await getFileVersioned(projectId, path)).content;
+}
+
+/** File text plus the server timestamp used as the base for conflict-checked saves. */
+export async function getFileVersioned(
+	projectId: string,
+	path: string
+): Promise<{ content: string; updated_at: string | null }> {
+	const r = await request<{ path: string; content: string; updated_at?: string }>(
 		`/api/v1/projects/${encodeURIComponent(projectId)}/files/content`,
 		{ query: { path } }
 	);
-	return r.content ?? '';
+	return { content: r.content ?? '', updated_at: r.updated_at ?? null };
 }
 
+/**
+ * Create or overwrite a file. With `baseUpdatedAt`, the server refuses (409
+ * STALE_WRITE) when someone else saved the file after that time.
+ */
 export async function saveFileContent(
 	projectId: string,
 	path: string,
-	content: string
-): Promise<void> {
-	await request<unknown>(`/api/v1/projects/${encodeURIComponent(projectId)}/files`, {
-		method: 'PUT',
-		body: { path, content }
-	});
+	content: string,
+	baseUpdatedAt?: string | null
+): Promise<{ updated_at: string | null }> {
+	const r = await request<{ updated_at?: string }>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/files`,
+		{
+			method: 'PUT',
+			body: baseUpdatedAt ? { path, content, base_updated_at: baseUpdatedAt } : { path, content }
+		}
+	);
+	return { updated_at: r?.updated_at ?? null };
 }
 
 export async function deleteFile(projectId: string, path: string): Promise<void> {
 	await request<unknown>(`/api/v1/projects/${encodeURIComponent(projectId)}/files`, {
 		method: 'DELETE',
 		query: { path }
+	});
+}
+
+export async function renameFile(projectId: string, from: string, to: string): Promise<void> {
+	await request<unknown>(`/api/v1/projects/${encodeURIComponent(projectId)}/files/rename`, {
+		method: 'POST',
+		body: { from, to }
+	});
+}
+
+/** Upload raw bytes as a binary file (images, PDFs, fonts). */
+export async function uploadBinary(projectId: string, path: string, data: Blob): Promise<void> {
+	const qs = new URLSearchParams({ path }).toString();
+	await rawFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/files/raw?${qs}`, {
+		method: 'PUT',
+		body: data,
+		headers: { 'Content-Type': 'application/octet-stream' }
+	});
+}
+
+/** Download a file's bytes (binary or text). */
+export async function fetchRawFile(projectId: string, path: string): Promise<Blob> {
+	const qs = new URLSearchParams({ path }).toString();
+	const res = await rawFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/files/raw?${qs}`);
+	return await res.blob();
+}
+
+// ---- Sharing ----
+
+export async function listMembers(
+	projectId: string
+): Promise<{ members: Member[]; link: ShareLink; my_role: string }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/members`);
+}
+
+export async function inviteMember(projectId: string, email: string, role: string): Promise<void> {
+	await request<unknown>(`/api/v1/projects/${encodeURIComponent(projectId)}/members`, {
+		method: 'POST',
+		body: { email, role }
+	});
+}
+
+export async function changeMemberRole(projectId: string, userId: string, role: string): Promise<void> {
+	await request<unknown>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
+		{ method: 'PATCH', body: { role } }
+	);
+}
+
+export async function removeMember(projectId: string, userId: string): Promise<void> {
+	await request<unknown>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
+		{ method: 'DELETE' }
+	);
+}
+
+export async function setShareLink(
+	projectId: string,
+	role: 'viewer' | 'editor' | null,
+	regenerate = false
+): Promise<ShareLink> {
+	return request<ShareLink>(`/api/v1/projects/${encodeURIComponent(projectId)}/share-link`, {
+		method: 'POST',
+		body: { role, regenerate }
+	});
+}
+
+export async function joinShareLink(
+	token: string
+): Promise<{ project_id: string; name: string; role: string }> {
+	return request('/api/v1/share/join', { method: 'POST', body: { token } });
+}
+
+// ---- History ----
+
+export async function listVersions(projectId: string, path?: string): Promise<FileVersion[]> {
+	const r = await request<{ versions: FileVersion[] }>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/history`,
+		{ query: path ? { path, limit: '200' } : { limit: '200' } }
+	);
+	return r.versions ?? [];
+}
+
+export async function getVersion(
+	projectId: string,
+	versionId: string
+): Promise<{ id: string; path: string; binary: boolean; content: string }> {
+	return request(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/history/${encodeURIComponent(versionId)}`
+	);
+}
+
+export async function labelVersion(
+	projectId: string,
+	versionId: string,
+	label: string | null
+): Promise<void> {
+	await request<unknown>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/history/${encodeURIComponent(versionId)}`,
+		{ method: 'PATCH', body: { label } }
+	);
+}
+
+export async function restoreVersion(projectId: string, versionId: string): Promise<{ path: string }> {
+	return request(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/history/${encodeURIComponent(versionId)}/restore`,
+		{ method: 'POST' }
+	);
+}
+
+// ---- Review comments ----
+
+export async function listComments(projectId: string, path?: string): Promise<Comment[]> {
+	const r = await request<{ comments: Comment[] }>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/comments`,
+		{ query: path ? { path } : undefined }
+	);
+	return r.comments ?? [];
+}
+
+export interface NewComment {
+	thread_id?: string;
+	path?: string;
+	quote?: string;
+	anchor_from?: number;
+	anchor_to?: number;
+	body: string;
+}
+
+export async function createComment(projectId: string, c: NewComment): Promise<{ id: string }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/comments`, {
+		method: 'POST',
+		body: c
+	});
+}
+
+export async function updateComment(
+	projectId: string,
+	commentId: string,
+	patch: { resolved?: boolean; body?: string }
+): Promise<void> {
+	await request<unknown>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/comments/${encodeURIComponent(commentId)}`,
+		{ method: 'PATCH', body: patch }
+	);
+}
+
+export async function deleteComment(projectId: string, commentId: string): Promise<void> {
+	await request<unknown>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/comments/${encodeURIComponent(commentId)}`,
+		{ method: 'DELETE' }
+	);
+}
+
+// ---- Chat ----
+
+export async function listChat(projectId: string, after?: string): Promise<ChatMessage[]> {
+	const r = await request<{ messages: ChatMessage[] }>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/chat`,
+		{ query: after ? { after } : undefined }
+	);
+	return r.messages ?? [];
+}
+
+export async function postChat(projectId: string, body: string): Promise<void> {
+	await request<unknown>(`/api/v1/projects/${encodeURIComponent(projectId)}/chat`, {
+		method: 'POST',
+		body: { body }
 	});
 }
 
@@ -207,15 +423,17 @@ export async function cancelBuild(buildId: string): Promise<void> {
 	});
 }
 
-/** Download the build artifact as a Blob (Authorization header required). */
-export async function fetchArtifactBlob(buildId: string): Promise<Blob> {
+/** Authorized fetch for non-JSON bodies (uploads, PDFs, raw files). */
+async function rawFetch(
+	path: string,
+	init: { method?: string; body?: BodyInit; headers?: Record<string, string> } = {}
+): Promise<Response> {
 	const token = getToken();
-	const headers: Record<string, string> = {};
+	const headers: Record<string, string> = { ...(init.headers ?? {}) };
 	if (token) headers['Authorization'] = `Bearer ${token}`;
-	const url = `${API_URL}/api/v1/builds/${encodeURIComponent(buildId)}/artifact`;
 	let res: Response;
 	try {
-		res = await fetch(url, { headers });
+		res = await fetch(`${API_URL}${path}`, { method: init.method ?? 'GET', headers, body: init.body });
 	} catch (e) {
 		throw new ApiError(
 			0,
@@ -224,7 +442,22 @@ export async function fetchArtifactBlob(buildId: string): Promise<Blob> {
 	}
 	if (!res.ok) {
 		const text = await res.text().catch(() => '');
-		throw new ApiError(res.status, text.slice(0, 300) || `HTTP ${res.status}`);
+		let message = text.slice(0, 300) || `HTTP ${res.status}`;
+		let code: string | undefined;
+		try {
+			const j = JSON.parse(text) as { message?: string; code?: string };
+			message = j.message ?? message;
+			code = j.code;
+		} catch {
+			/* not JSON */
+		}
+		throw new ApiError(res.status, message, code);
 	}
+	return res;
+}
+
+/** Download the build artifact as a Blob (Authorization header required). */
+export async function fetchArtifactBlob(buildId: string): Promise<Blob> {
+	const res = await rawFetch(`/api/v1/builds/${encodeURIComponent(buildId)}/artifact`);
 	return await res.blob();
 }

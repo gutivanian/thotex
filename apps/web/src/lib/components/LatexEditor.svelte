@@ -9,7 +9,7 @@
 -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { Compartment, EditorState, type Extension } from '@codemirror/state';
+	import { Compartment, EditorState, RangeSetBuilder, type Extension } from '@codemirror/state';
 	import {
 		EditorView,
 		keymap,
@@ -20,7 +20,8 @@
 		drawSelection,
 		dropCursor,
 		rectangularSelection,
-		crosshairCursor
+		crosshairCursor,
+		Decoration
 	} from '@codemirror/view';
 	import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 	import {
@@ -56,9 +57,27 @@
 		onViewReady?: (view: EditorView) => void;
 		/** File name, used to pick the language mode. */
 		fileName?: string;
+		/** View-only access: no edits. */
+		readOnly?: boolean;
+		/** Commented ranges to highlight (review). */
+		highlights?: { from: number; to: number; id: string; active: boolean }[];
+		/** Fired when a highlighted range is clicked. */
+		onHighlightClick?: (id: string) => void;
 	}
 
-	let { content, onChange, onSave, onCompile, onCursor, extraExtensions = [], onViewReady, fileName = '' }: Props = $props();
+	let {
+		content,
+		onChange,
+		onSave,
+		onCompile,
+		onCursor,
+		extraExtensions = [],
+		onViewReady,
+		fileName = '',
+		readOnly = false,
+		highlights = [],
+		onHighlightClick
+	}: Props = $props();
 
 	let host = $state<HTMLDivElement | null>(null);
 	let view: EditorView | undefined;
@@ -68,6 +87,35 @@
 	const wrapConf = new Compartment();
 	const bracketConf = new Compartment();
 	const fontConf = new Compartment();
+	const roConf = new Compartment();
+	const markConf = new Compartment();
+
+	function roExt(ro: boolean): Extension {
+		return [EditorState.readOnly.of(ro), EditorView.editable.of(!ro)];
+	}
+
+	/** Decorations for review highlights, clamped to the current document. */
+	function markExt(list: typeof highlights): Extension {
+		if (list.length === 0) return [];
+		return EditorView.decorations.compute([], (state) => {
+			const len = state.doc.length;
+			const sorted = list
+				.filter((h) => h.from < h.to && h.to <= len)
+				.sort((a, b) => a.from - b.from || a.to - b.to);
+			const b = new RangeSetBuilder<Decoration>();
+			for (const h of sorted) {
+				b.add(
+					h.from,
+					h.to,
+					Decoration.mark({
+						class: h.active ? 'cm-review cm-review-active' : 'cm-review',
+						attributes: { 'data-thread': h.id }
+					})
+				);
+			}
+			return b.finish();
+		});
+	}
 
 	// Token colours come from the Carmine palette via CSS variables, so the
 	// same style works in light and dark themes.
@@ -133,7 +181,13 @@
 		'.cm-diagnostic-error': { borderLeftColor: 'var(--c-error)' },
 		'.cm-diagnostic-warning': { borderLeftColor: 'var(--c-warning)' },
 		'.cm-lintRange-error': { backgroundImage: 'none', textDecoration: 'underline wavy var(--c-error)' },
-		'.cm-lintRange-warning': { backgroundImage: 'none', textDecoration: 'underline wavy var(--c-warning)' }
+		'.cm-lintRange-warning': { backgroundImage: 'none', textDecoration: 'underline wavy var(--c-warning)' },
+		'.cm-review': {
+			backgroundColor: 'var(--c-accent-soft)',
+			borderBottom: '2px solid var(--c-accent)',
+			cursor: 'pointer'
+		},
+		'.cm-review-active': { backgroundColor: 'color-mix(in oklch, var(--c-accent) 35%, transparent)' }
 	});
 
 	function isTexLike(name: string): boolean {
@@ -184,6 +238,16 @@
 				wrapConf.of(prefs.lineWrapping ? EditorView.lineWrapping : []),
 				bracketConf.of(prefs.closeBrackets ? closeBrackets() : []),
 				fontConf.of(fontTheme()),
+				roConf.of(roExt(readOnly)),
+				markConf.of(markExt(highlights)),
+				EditorView.domEventHandlers({
+					click: (e) => {
+						const el = (e.target as HTMLElement | null)?.closest?.('[data-thread]');
+						const id = el?.getAttribute('data-thread');
+						if (id) onHighlightClick?.(id);
+						return false;
+					}
+				}),
 				keymap.of([
 					{
 						key: 'Mod-s',
@@ -248,6 +312,13 @@
 				fontConf.reconfigure(fontTheme())
 			]
 		});
+	});
+
+	$effect(() => {
+		const ro = readOnly;
+		const list = highlights;
+		if (!view) return;
+		view.dispatch({ effects: [roConf.reconfigure(roExt(ro)), markConf.reconfigure(markExt(list))] });
 	});
 
 	// Adopt externally supplied content (file switch / reload) without

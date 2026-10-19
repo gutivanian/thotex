@@ -279,6 +279,11 @@ Acceptance criteria:
 
 ## 1.4 Authorization and workspaces — `NOT_STARTED` (deferred, ADR-016)
 
+> **Update (2026-10-19; end-to-end checked on the local Docker stack with owner/editor/viewer accounts):** project-level sharing is implemented without
+> workspaces: `project_members` (editor/viewer), link sharing, and role checks
+> in every project route and in the collaboration service. Workspaces remain
+> deferred. See `docs/API.md` Appendix A and `migrations/003_collaboration.sql`.
+
 The executed Phase 1 uses an **owner-only** model: every protected route checks
 `projects.owner_id = sessions.user_id`; non-owners get `404`. Workspace roles
 (owner/admin/editor/viewer), membership, invitations, and sharing are
@@ -357,7 +362,7 @@ Acceptance criteria:
 - [x] Authenticate collaboration connections. → `onAuthenticate`: SHA-256(token) → `sessions` (unexpired) → `projects.owner_id`. 8/8 auth matrix incl. garbage token, expired, forged docName.
 - [x] Authorize project and document access. → Owner-only (ADR-016). Role-based auth → `NOT_STARTED`.
 - [x] Implement collaborative editing. → 2-client concurrent + overlapping edits converge; `y-codemirror.next` binding.
-- [ ] Implement presence indicators. → `NOT_STARTED` (awareness channel exists, no UI).
+- [~] Implement presence indicators. → Partial: live cursors carry each user's display name and colour via Yjs awareness; no avatar list yet (2026-10-19; end-to-end checked on the local Docker stack with owner/editor/viewer accounts).
 - [ ] Implement collaborative cursors where supported. → `NOT_STARTED`.
 - [x] Handle reconnects and stale connections. → Re-auth on reconnect; restart recovery from PG verified.
 - [x] Apply message and connection limits. → 1 MB WS frame, 2 MB document cap, 60 s idle timeout.
@@ -389,7 +394,7 @@ Acceptance criteria:
 - [x] Implement the file explorer. → `FileTree.svelte` + `NewFileDialog.svelte`.
 - [x] Implement editor tabs. → Tab strip with dirty dots and close buttons (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
 - [x] Implement resizable editor and side panels. → Pointer + keyboard splitters; widths persisted per browser; Split / Editor only / PDF only / Focus mode (UI redesign 2026-10-19; browser-checked against a mock of the `/api/v1` contract, not yet re-run on the real stack).
-- [ ] Display collaborator presence. → `NOT_STARTED`.
+- [~] Display collaborator presence. → Partial: named remote cursors in live mode (2026-10-19; end-to-end checked on the local Docker stack with owner/editor/viewer accounts).
 - [x] Display file-level errors where available. → Diagnostics panel shows `error_code` + log tail.
 - [ ] Test responsive and keyboard interactions. → Partially: 390 px and 1440 px layouts checked in a headless browser (mock API); no formal keyboard/a11y audit yet.
 

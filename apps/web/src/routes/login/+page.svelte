@@ -14,8 +14,20 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 
+	/** Where to go after signing in (e.g. back to a share link). */
+	function next(): string {
+		try {
+			const n = sessionStorage.getItem('thotex_after_login');
+			sessionStorage.removeItem('thotex_after_login');
+			if (n && n.startsWith('/')) return n;
+		} catch {
+			/* ignore */
+		}
+		return '/projects';
+	}
+
 	onMount(() => {
-		if (getToken()) goto('/projects', { replaceState: true });
+		if (getToken()) goto(next(), { replaceState: true });
 	});
 
 	async function submit() {
@@ -46,7 +58,7 @@
 				return;
 			}
 			setSession(token, em);
-			goto('/projects');
+			goto(next());
 		} catch (e) {
 			error =
 				e instanceof ApiError

@@ -20,9 +20,25 @@
 		onSetRoot: (path: string) => void;
 		onUpload: () => void;
 		onCollapse?: () => void;
+		/** View-only access: hide every action that changes files. */
+		readOnly?: boolean;
 	}
 
-	let { files, activePath, dirtyPath, rootFile, onSelect, onDelete, onNewFile, onRename, onDuplicate, onSetRoot, onUpload, onCollapse }: Props = $props();
+	let {
+		files,
+		activePath,
+		dirtyPath,
+		rootFile,
+		onSelect,
+		onDelete,
+		onNewFile,
+		onRename,
+		onDuplicate,
+		onSetRoot,
+		onUpload,
+		onCollapse,
+		readOnly = false
+	}: Props = $props();
 
 	interface Row {
 		key: string;
@@ -101,8 +117,10 @@
 <div class="explorer">
 	<div class="explorer-head">
 		<span class="title">Files</span>
-		<button class="icon-btn" onclick={() => onNewFile()} title="New file" aria-label="New file"><Icon name="file-plus" /></button>
-		<button class="icon-btn" onclick={onUpload} title="Upload files" aria-label="Upload files"><Icon name="upload" /></button>
+		{#if !readOnly}
+			<button class="icon-btn" onclick={() => onNewFile()} title="New file" aria-label="New file"><Icon name="file-plus" /></button>
+			<button class="icon-btn" onclick={onUpload} title="Upload files" aria-label="Upload files"><Icon name="upload" /></button>
+		{/if}
 		{#if onCollapse}
 			<button class="icon-btn" onclick={onCollapse} title="Hide file tree" aria-label="Hide file tree"><Icon name="chevron-left" /></button>
 		{/if}
@@ -110,7 +128,9 @@
 	{#if rows.length === 0}
 		<div class="empty">
 			<p>No files yet.</p>
-			<button class="btn" onclick={() => onNewFile()}><Icon name="file-plus" /> New file</button>
+			{#if !readOnly}
+				<button class="btn" onclick={() => onNewFile()}><Icon name="file-plus" /> New file</button>
+			{/if}
 		</div>
 	{:else}
 		<ul class="tree" role="tree" aria-label="Project files">
@@ -129,7 +149,7 @@
 								<Icon name={collapsed.has(row.path) ? 'folder' : 'folder-open'} size={15} class="ficon dir-icon" />
 								<span class="name">{row.name}</span>
 							</button>
-							<button class="icon-btn row-act" title={`New file in ${row.path}`} aria-label={`New file in ${row.path}`} onclick={() => onNewFile(row.path)}>
+							<button class="icon-btn row-act" hidden={readOnly} title={`New file in ${row.path}`} aria-label={`New file in ${row.path}`} onclick={() => onNewFile(row.path)}>
 								<Icon name="plus" size={14} />
 							</button>
 						</div>
@@ -148,7 +168,7 @@
 								{#if row.path === rootFile}<span class="main-badge" title="Main document">main</span>{/if}
 								{#if row.path === dirtyPath}<span class="dirty" title="Unsaved changes" aria-label="Unsaved changes"></span>{/if}
 							</button>
-							<div class="row-act">
+							<div class="row-act" hidden={readOnly}>
 								<Menu items={fileMenu(row.path)} label={`Actions for ${row.path}`} align="end" triggerClass="icon-btn">
 									{#snippet trigger()}<Icon name="more" size={15} />{/snippet}
 								</Menu>

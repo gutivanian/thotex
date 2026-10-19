@@ -1522,3 +1522,47 @@ The API contract is ready for implementation when:
 The API implementation is complete only when its implemented behavior matches the documented contract, its authorization checks pass, and its failure modes are tested.
 
 **Final rule:** Treat the API as a stable contract between independently evolving frontend and backend components. Every endpoint must have a defined owner, request schema, response schema, permission policy, and failure behavior.
+
+---
+
+## Appendix A — Implemented endpoints (as of 2026-10-19)
+
+The sections above describe the target API. This appendix lists what the Rust
+API in `crates/api` actually serves today. All routes are under `/api/v1` and
+take `Authorization: Bearer <token>` unless noted. Project-scoped routes check
+the caller's role: **viewer** (read, compile, chat), **editor** (also write
+files, comment, restore history), **owner** (also share, rename, delete).
+Callers without a role get `404`; writes without permission get `403`
+(`READ_ONLY` / `OWNER_ONLY`).
+
+| Method & path | Role | Notes |
+|---|---|---|
+| `POST /auth/register` | — | `{email, password, display_name?}` |
+| `POST /auth/login` | — | returns `{token, user_id}` |
+| `GET/PATCH /auth/me` | any | `{display_name}` |
+| `GET /projects` | any | owned **and** shared projects, with `role`, `owner_email`, `updated_at` |
+| `POST /projects` | any | `{name}` |
+| `GET /projects/{id}` | viewer | includes `role` |
+| `PATCH/DELETE /projects/{id}` | owner | rename `{name}` / delete (cascades) |
+| `GET /projects/{id}/files` | viewer | `binary`, `size`, `mime` per file |
+| `GET /projects/{id}/files/content?path=` | viewer | text files; includes `updated_at` |
+| `PUT /projects/{id}/files` | editor | `{path, content, base_updated_at?}` — with `base_updated_at`, a file changed since then returns `409 STALE_WRITE` |
+| `DELETE /projects/{id}/files?path=` | editor | |
+| `POST /projects/{id}/files/rename` | editor | `{from, to}`; history and comments follow the file |
+| `GET /projects/{id}/files/raw?path=` | viewer | bytes, sandboxed by CSP |
+| `PUT /projects/{id}/files/raw?path=` | editor | binary upload (≤ 10 MiB), e.g. images for `\includegraphics` |
+| `GET /projects/{id}/members` | viewer | members + link-sharing state (token only for the owner) |
+| `POST /projects/{id}/members` | owner | `{email, role}`; the user must already have an account |
+| `PATCH/DELETE /projects/{id}/members/{user_id}` | owner (delete: also self) | change role / remove or leave |
+| `POST /projects/{id}/share-link` | owner | `{role: "viewer"\|"editor"\|null, regenerate?}` |
+| `POST /share/join` | any | `{token}` → joins with the link's role |
+| `GET /projects/{id}/history?path=&limit=` | viewer | versions recorded by the `files` trigger (5-minute editing sessions per user) |
+| `GET/PATCH /projects/{id}/history/{vid}` | viewer / editor | content / `{label}` |
+| `POST /projects/{id}/history/{vid}/restore` | editor | writes the version back as a new change |
+| `GET/POST /projects/{id}/comments` | viewer / editor | threads anchored by quoted text; `thread_id` for replies |
+| `PATCH/DELETE /projects/{id}/comments/{cid}` | editor / author or owner | `{resolved?, body?}` |
+| `GET/POST /projects/{id}/chat` | viewer | `?after=<timestamp>` for polling |
+| `POST /projects/{id}/builds`, `GET .../builds` | viewer | XeLaTeX only; up to 3 passes for cross-references |
+| `GET /builds/{id}`, `GET /builds/{id}/artifact`, `POST /builds/{id}/cancel` | viewer | |
+
+Schema for these features: `migrations/003_collaboration.sql`.

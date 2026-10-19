@@ -17,15 +17,81 @@ export const TERMINAL_BUILD_STATUSES: ReadonlySet<string> = new Set([
 	'CANCELLED'
 ]);
 
+export type ProjectRole = 'owner' | 'editor' | 'viewer';
+
 export interface Project {
 	id: string;
 	name: string;
 	created_at?: string;
+	updated_at?: string;
+	role?: ProjectRole;
+	owner_email?: string;
+	owner_name?: string | null;
 }
 
 export interface ProjectFile {
 	path: string;
 	updated_at: string;
+	binary?: boolean;
+	size?: number;
+	mime?: string | null;
+}
+
+export interface Me {
+	user_id: string;
+	email: string;
+	display_name: string | null;
+}
+
+export interface Member {
+	user_id: string;
+	email: string;
+	display_name: string | null;
+	role: ProjectRole;
+	since: string;
+}
+
+export interface ShareLink {
+	token: string | null;
+	role: 'viewer' | 'editor' | null;
+}
+
+export interface FileVersion {
+	id: string;
+	path: string;
+	op: 'edit' | 'delete';
+	binary: boolean;
+	size: number;
+	label: string | null;
+	user_email: string | null;
+	user_name: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface Comment {
+	id: string;
+	thread_id: string | null;
+	path: string;
+	quote: string;
+	anchor_from: number;
+	anchor_to: number;
+	body: string;
+	resolved: boolean;
+	user_id: string | null;
+	user_email: string | null;
+	user_name: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface ChatMessage {
+	id: string;
+	body: string;
+	user_id: string | null;
+	user_email: string | null;
+	user_name: string | null;
+	created_at: string;
 }
 
 export interface BuildRecord {

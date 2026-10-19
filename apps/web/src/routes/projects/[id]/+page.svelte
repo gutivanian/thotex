@@ -13,15 +13,39 @@
 		getProject,
 		listFiles,
 		getFileContent,
+		getFileVersioned,
+		listMembers,
 		saveFileContent,
 		deleteFile,
 		createBuild,
 		getBuild,
 		fetchArtifactBlob,
 		cancelBuild,
-		listBuilds
+		listBuilds,
+		getMe,
+		renameFile,
+		uploadBinary,
+		listComments,
+		createComment,
+		updateComment,
+		deleteComment,
+		listChat,
+		postChat,
+		restoreVersion,
+		labelVersion
 	} from '$lib/api';
-	import { TERMINAL_BUILD_STATUSES, type BuildRecord, type ProjectFile, type SessionHistoryEntry } from '$lib/types';
+	import {
+		TERMINAL_BUILD_STATUSES,
+		type BuildRecord,
+		type ChatMessage,
+		type Comment,
+		type FileVersion,
+		type Me,
+		type ProjectFile,
+		type ProjectRole,
+		type SessionHistoryEntry
+	} from '$lib/types';
+	import { locateQuote } from '$lib/latex/anchors';
 	import { prefs, savePrefs, setTheme, isDark, type LayoutMode } from '$lib/prefs.svelte';
 	import { toast } from '$lib/toast.svelte';
 	import { parseTexLog } from '$lib/latex/logParser';
@@ -42,6 +66,12 @@
 	import Modal from '$lib/components/Modal.svelte';
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import ShareModal from '$lib/components/ShareModal.svelte';
+	import HistoryPanel from '$lib/components/HistoryPanel.svelte';
+	import HistoryView from '$lib/components/HistoryView.svelte';
+	import ReviewPanel, { type Thread } from '$lib/components/ReviewPanel.svelte';
+	import ChatPanel from '$lib/components/ChatPanel.svelte';
+	import BinaryPreview from '$lib/components/BinaryPreview.svelte';
 	// Phase 1 live collaboration (additive hook — see src/lib/collab/collab.ts).
 	import {
 		createCollabProvider,
@@ -60,17 +90,32 @@
 	let filesError = $state<string | null>(null);
 	const filePaths = $derived(files.map((f) => f.path));
 	const texFiles = $derived(filePaths.filter((p) => p.endsWith('.tex')));
+	const binaryPaths = $derived(new Set(files.filter((f) => f.binary).map((f) => f.path)));
+	const textPaths = $derived(filePaths.filter((p) => !binaryPaths.has(p)));
+
+	// ---- access ----
+	let myRole = $state<ProjectRole>('owner');
+	let me = $state<Me | null>(null);
+	const canWrite = $derived(myRole !== 'viewer');
+	let showShare = $state(false);
 
 	// ---- open buffers (one per tab; unsaved edits survive tab switches) ----
 	interface Buffer {
 		content: string;
 		saved: string;
+		/** Server updated_at of `saved` — the base for conflict-checked saves. */
+		version?: string | null;
 	}
+	/** A save refused because a collaborator changed the file meanwhile. */
+	let conflict = $state<{ path: string } | null>(null);
+	/** Project has other members: edit live (real-time) like Overleaf. */
+	let shared = $state(false);
 	let buffers = $state<Record<string, Buffer>>({});
 	let openTabs = $state<string[]>([]);
 	let activePath = $state<string | null>(null);
 	let contentLoading = $state(false);
 	const active = $derived(activePath ? buffers[activePath] : undefined);
+	const activeIsBinary = $derived(!!activePath && binaryPaths.has(activePath));
 	const dirty = $derived(!!active && active.content !== active.saved);
 	const dirtyPaths = $derived(Object.keys(buffers).filter((p) => buffers[p].content !== buffers[p].saved));
 	let saving = $state(false);
@@ -101,7 +146,9 @@
 		teardownCollab();
 		collabError = null;
 		const path = activePath;
-		const session = createCollabProvider(docNameFor(projectId, path), token);
+		const session = createCollabProvider(docNameFor(projectId, path), token, {
+			user: { name: me?.display_name || me?.email || email || 'Collaborator', color: userColor(me?.user_id ?? email ?? '') }
+		});
 		session.provider.on('authenticationFailed', (e: { reason?: string }) => {
 			collabError = `Collaboration auth failed${e?.reason ? `: ${e.reason}` : ''}.`;
 		});
@@ -122,6 +169,14 @@
 		editorKey += 1;
 	}
 
+	/** Stable per-user colour from the Carmine categorical scale. */
+	function userColor(seed: string): string {
+		const palette = ['#b26bb1', '#1f53aa', '#1d6a00', '#912964', '#8b7b00', '#008d87', '#6b6cd0', '#c14d66'];
+		let h = 0;
+		for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+		return palette[h % palette.length];
+	}
+
 	function teardownCollab() {
 		collabSession?.destroy();
 		collabSession = undefined;
@@ -138,7 +193,7 @@
 	}
 
 	// ---- layout / panels ----
-	type SideTab = 'files' | 'search' | 'history';
+	type SideTab = 'files' | 'search' | 'builds' | 'versions' | 'review' | 'chat';
 	let sideTab = $state<SideTab>('files');
 	let sideOpen = $state(true);
 	let focusMode = $state(false);
@@ -274,13 +329,18 @@
 		filesError = null;
 		try {
 			try {
-				projectName = (await getProject(projectId)).name;
+				const proj = await getProject(projectId);
+				projectName = proj.name;
+				myRole = proj.role ?? 'owner';
 			} catch (e) {
 				if (sessionExpired(e)) return;
 				const all = await listProjects();
 				projectName = all.find((p) => p.id === projectId)?.name ?? 'Project';
 			}
 			files = await listFiles(projectId);
+			me = await getMe().catch(() => null);
+			void loadComments();
+			void pollChat();
 			loadHistory();
 			const serverBuilds = await listBuilds(projectId);
 			if (serverBuilds) {
@@ -295,8 +355,15 @@
 			if (stored && texFiles.includes(stored)) rootFile = stored;
 			else if (texFiles.includes('main.tex')) rootFile = 'main.tex';
 			else if (texFiles.length > 0) rootFile = texFiles[0];
+			try {
+				shared = (await listMembers(projectId)).members.length > 1;
+			} catch {
+				shared = false;
+			}
 			const toOpen = texFiles.includes(rootFile) ? rootFile : (texFiles[0] ?? files[0]?.path);
 			if (toOpen) await openFile(toOpen);
+			// Shared projects edit in real time, like Overleaf.
+			if (shared && activePath && !binaryPaths.has(activePath)) enableCollab();
 			// Show the most recent successful PDF straight away, like reopening Overleaf.
 			const lastOk = history.find((h) => h.status === 'SUCCEEDED');
 			if (lastOk) void loadArtifact(lastOk.build_id, lastOk.root_file.replace(/\.tex$/i, '.pdf'), true);
@@ -323,11 +390,17 @@
 		const wasLive = collabOn;
 		if (wasLive) teardownCollab();
 		activePath = path;
+		versionSel = null;
+		if (binaryPaths.has(path)) {
+			// Images / PDFs open in a preview, not the text editor.
+			editorKey += 1;
+			return;
+		}
 		if (!buffers[path]) {
 			contentLoading = true;
 			try {
-				const content = await getFileContent(projectId, path);
-				buffers[path] = { content, saved: content };
+				const f = await getFileVersioned(projectId, path);
+				buffers[path] = { content: f.content, saved: f.content, version: f.updated_at };
 			} catch (e) {
 				fail(`Could not open ${path}`, e);
 				openTabs = openTabs.filter((t) => t !== path);
@@ -347,8 +420,8 @@
 
 	async function reloadFile(path: string) {
 		try {
-			const content = await getFileContent(projectId, path);
-			buffers[path] = { content, saved: content };
+			const f = await getFileVersioned(projectId, path);
+			buffers[path] = { content: f.content, saved: f.content, version: f.updated_at };
 		} catch (e) {
 			fail(`Could not reload ${path}`, e);
 		}
@@ -370,38 +443,63 @@
 	function onEditorChange(doc: string) {
 		if (!activePath || !buffers[activePath]) return;
 		buffers[activePath].content = doc;
+		// Live: the collaboration server persists every change itself.
+		if (collabOn) buffers[activePath].saved = doc;
 		scheduleSave();
 	}
 
 	function scheduleSave() {
 		// Autosave like Overleaf. In a live session the collab server persists
 		// edits, so saving stays manual there (Ctrl+S).
-		if (collabOn) return;
+		if (collabOn || !canWrite) return;
 		clearTimeout(saveTimer);
 		saveTimer = setTimeout(() => void saveAll(), 1200);
 	}
 
-	async function saveFile(path: string): Promise<boolean> {
+	async function saveFile(path: string, force = false): Promise<boolean> {
 		const b = buffers[path];
-		if (!b || b.content === b.saved) return true;
+		if (!b || (b.content === b.saved && !force)) return true;
+		if (conflict?.path === path && !force) return false;
 		const snapshot = b.content;
 		try {
-			await saveFileContent(projectId, path, snapshot);
-			if (buffers[path]) buffers[path].saved = snapshot;
+			const r = await saveFileContent(projectId, path, snapshot, force ? null : b.version);
+			if (buffers[path]) {
+				buffers[path].saved = snapshot;
+				buffers[path].version = r.updated_at;
+			}
 			return true;
 		} catch (e) {
+			if (e instanceof ApiError && e.code === 'STALE_WRITE') {
+				conflict = { path };
+				return false;
+			}
 			fail(`Save failed for ${path}`, e);
 			return false;
+		}
+	}
+
+	/** Resolve a save conflict: take the collaborator's version, or keep ours. */
+	async function resolveConflict(keepMine: boolean) {
+		const c = conflict;
+		if (!c) return;
+		conflict = null;
+		if (keepMine) {
+			if (await saveFile(c.path, true)) toast(`Saved your version of ${c.path}`, 'success');
+		} else {
+			await reloadFile(c.path);
+			if (activePath === c.path) editorKey += 1;
+			toast(`Loaded the latest ${c.path}`, 'success');
 		}
 	}
 
 	async function saveAll(): Promise<boolean> {
 		clearTimeout(saveTimer);
 		const targets = dirtyPaths;
-		if (targets.length === 0) return true;
+		if (targets.length === 0 || !canWrite) return true;
 		saving = true;
 		try {
-			const results = await Promise.all(targets.map(saveFile));
+			const results = await Promise.all(targets.map((p) => saveFile(p)));
+			if (sideOpen && sideTab === 'versions') historyRefresh += 1;
 			if (prefs.autoCompile && results.every(Boolean)) {
 				clearTimeout(autoCompileTimer);
 				autoCompileTimer = setTimeout(() => void compile(), 1500);
@@ -418,6 +516,7 @@
 	}
 
 	async function contentOf(path: string): Promise<string> {
+		if (binaryPaths.has(path)) return '';
 		return buffers[path]?.content ?? getFileContent(projectId, path);
 	}
 
@@ -432,17 +531,21 @@
 				await openFile(target);
 				toast(`Created ${target}`, 'success');
 			} else if (d.mode === 'duplicate' && d.source) {
-				await saveFileContent(projectId, target, await contentOf(d.source));
+				if (binaryPaths.has(d.source)) {
+					const { fetchRawFile } = await import('$lib/api');
+					await uploadBinary(projectId, target, await fetchRawFile(projectId, d.source));
+				} else {
+					await saveFileContent(projectId, target, await contentOf(d.source));
+				}
 				files = await listFiles(projectId);
 				toast(`Duplicated to ${target}`, 'success');
 			} else if (d.mode === 'rename' && d.source && d.source !== target) {
 				const src = d.source;
-				// No rename endpoint: copy then delete, carrying the open buffer across.
-				const content = await contentOf(src);
-				await saveFileContent(projectId, target, content);
-				await deleteFile(projectId, src);
+				// Save first so the server copy (and its history) moves intact.
+				if (buffers[src] && buffers[src].content !== buffers[src].saved) await saveFile(src);
+				await renameFile(projectId, src, target);
 				if (buffers[src]) {
-					buffers[target] = { content: buffers[src].content, saved: content };
+					buffers[target] = buffers[src];
 					delete buffers[src];
 				}
 				openTabs = openTabs.map((t) => (t === src ? target : t));
@@ -486,14 +589,15 @@
 				skipped.push(f.name);
 				continue;
 			}
-			const text = await f.text();
-			// The file API stores text; binary uploads (images, PDFs) would be corrupted.
-			if (text.includes('\u0000') || text.includes('�')) {
-				skipped.push(f.name);
-				continue;
-			}
 			try {
-				await saveFileContent(projectId, path, text);
+				const text = await f.text();
+				// Text that round-trips cleanly goes through the text API (editable,
+				// diffable); everything else (images, PDFs, fonts) is stored as bytes.
+				if (f.size <= 1_048_576 && !text.includes('\u0000') && !text.includes('\uFFFD')) {
+					await saveFileContent(projectId, path, text);
+				} else {
+					await uploadBinary(projectId, path, f);
+				}
 				ok++;
 			} catch (e) {
 				fail(`Upload failed for ${path}`, e);
@@ -501,7 +605,7 @@
 		}
 		files = await listFiles(projectId).catch(() => files);
 		if (ok) toast(`Uploaded ${ok} file${ok === 1 ? '' : 's'}`, 'success');
-		if (skipped.length) toast(`Skipped ${skipped.join(', ')} — only text files can be uploaded for now.`, 'error');
+		if (skipped.length) toast(`Skipped ${skipped.join(', ')} — invalid file name.`, 'error');
 		if (uploadInput) uploadInput.value = '';
 	}
 
@@ -511,7 +615,11 @@
 		if (buildBusy) return;
 		clearTimeout(autoCompileTimer);
 		if (dirtyPaths.length > 0 && !collabOn) await saveAll();
-		else if (dirty && collabOn && activePath) await saveFile(activePath);
+		else if (collabOn && activePath && canWrite && buffers[activePath]) {
+			// The collab server persists on a short debounce; push the exact
+			// editor text so the compile never sees a slightly older copy.
+			await saveFileContent(projectId, activePath, buffers[activePath].content).catch(() => {});
+		}
 		const rf = rootFile.trim() || 'main.tex';
 		const pathErr = validatePath(rf);
 		if (pathErr) {
@@ -665,6 +773,245 @@
 		if (editorView) heading = currentHeading(editorView);
 	}
 
+	// ---- file history ----
+	let versionSel = $state<{ version: FileVersion; previous: FileVersion | null } | null>(null);
+	let versionCurrent = $state<string | null>(null);
+	let historyRefresh = $state(0);
+
+	function selectVersion(v: FileVersion, list: FileVersion[]) {
+		// The list is newest first: the previous version is the next older one of the same file.
+		const older = list.filter((x) => x.path === v.path && new Date(x.updated_at) < new Date(v.updated_at));
+		versionSel = { version: v, previous: older[0] ?? null };
+		mobileTab = 'editor';
+		const path = v.path;
+		versionCurrent = buffers[path]?.content ?? null;
+		if (versionCurrent === null && filePaths.includes(path) && !binaryPaths.has(path)) {
+			void getFileContent(projectId, path)
+				.then((c) => {
+					if (versionSel?.version.path === path) versionCurrent = c;
+				})
+				.catch(() => {});
+		}
+	}
+
+	async function doRestore(v: FileVersion) {
+		if (!confirm(`Restore ${v.path} to this version? The current text is kept in history.`)) return;
+		try {
+			await saveAll();
+			await restoreVersion(projectId, v.id);
+			files = await listFiles(projectId);
+			const f = await getFileVersioned(projectId, v.path);
+			versionSel = null;
+			historyRefresh += 1;
+			// Closing the history view remounts the editor; wait for the new view.
+			await tick();
+			await tick();
+			if (collabOn && activePath === v.path && editorView) {
+				// Live: the shared document in the collab server would overwrite a
+				// database-only restore, so apply it as an edit everyone receives.
+				editorView.dispatch({
+					changes: { from: 0, to: editorView.state.doc.length, insert: f.content },
+					userEvent: 'input'
+				});
+			} else {
+				buffers[v.path] = { content: f.content, saved: f.content, version: f.updated_at };
+				if (activePath === v.path) editorKey += 1;
+				else await openFile(v.path);
+			}
+			toast(`Restored ${v.path}`, 'success');
+		} catch (e) {
+			fail('Restore failed', e);
+		}
+	}
+
+	async function doLabel(v: FileVersion, label: string | null) {
+		try {
+			await labelVersion(projectId, v.id, label);
+			if (versionSel) versionSel = { ...versionSel, version: { ...v, label } };
+			historyRefresh += 1;
+		} catch (e) {
+			fail('Could not save the label', e);
+		}
+	}
+
+	// ---- review comments ----
+	let comments = $state<Comment[]>([]);
+	let reviewDraft = $state<{ path: string; quote: string; from: number; to: number } | null>(null);
+	let activeThreadId = $state<string | null>(null);
+
+	async function loadComments() {
+		try {
+			comments = await listComments(projectId);
+		} catch (e) {
+			if (!sessionExpired(e)) console.warn('comments unavailable', e);
+		}
+	}
+
+	type LocatedThread = Thread & { range: { from: number; to: number } | null };
+	const threads = $derived.by<LocatedThread[]>(() => {
+		if (!activePath) return [];
+		const doc = buffers[activePath]?.content ?? '';
+		return comments
+			.filter((c) => !c.thread_id && c.path === activePath)
+			.map((root) => {
+				const range = locateQuote(doc, root.quote, root.anchor_from);
+				return { root, replies: comments.filter((c) => c.thread_id === root.id), located: !!range, range };
+			});
+	});
+	const openThreadCount = $derived(comments.filter((c) => !c.thread_id && !c.resolved).length);
+	const highlights = $derived(
+		threads
+			.filter((t) => !t.root.resolved && t.range)
+			.map((t) => ({ from: t.range!.from, to: t.range!.to, id: t.root.id, active: t.root.id === activeThreadId }))
+	);
+
+	function startComment() {
+		if (!editorView || !activePath) return;
+		const sel = editorView.state.selection.main;
+		if (sel.empty) {
+			toast('Select the text you want to comment on first.');
+			return;
+		}
+		reviewDraft = {
+			path: activePath,
+			quote: editorView.state.sliceDoc(sel.from, sel.to).slice(0, 2000),
+			from: sel.from,
+			to: sel.to
+		};
+		sideTab = 'review';
+		sideOpen = true;
+		mobileTab = 'files';
+	}
+
+	async function submitComment(body: string): Promise<boolean> {
+		const d = reviewDraft;
+		if (!d) return false;
+		try {
+			const r = await createComment(projectId, { path: d.path, quote: d.quote, anchor_from: d.from, anchor_to: d.to, body });
+			reviewDraft = null;
+			activeThreadId = r.id;
+			await loadComments();
+			return true;
+		} catch (e) {
+			fail('Could not add the comment', e);
+			return false;
+		}
+	}
+
+	async function replyComment(threadId: string, body: string): Promise<boolean> {
+		try {
+			await createComment(projectId, { thread_id: threadId, body });
+			await loadComments();
+			return true;
+		} catch (e) {
+			fail('Could not reply', e);
+			return false;
+		}
+	}
+
+	async function resolveThread(threadId: string, resolved: boolean) {
+		try {
+			await updateComment(projectId, threadId, { resolved });
+			await loadComments();
+		} catch (e) {
+			fail('Could not update the comment', e);
+		}
+	}
+
+	async function removeComment(commentId: string) {
+		if (!confirm('Delete this comment?')) return;
+		try {
+			await deleteComment(projectId, commentId);
+			await loadComments();
+		} catch (e) {
+			fail('Could not delete the comment', e);
+		}
+	}
+
+	function focusThread(id: string) {
+		activeThreadId = id;
+		const t = threads.find((x) => x.root.id === id);
+		if (t?.range && editorView) {
+			editorView.dispatch({ selection: { anchor: t.range.from, head: t.range.to }, scrollIntoView: true });
+		}
+	}
+
+	function onHighlightClick(id: string) {
+		activeThreadId = id;
+		sideTab = 'review';
+		sideOpen = true;
+	}
+
+	// ---- chat (polling) ----
+	let chat = $state<ChatMessage[]>([]);
+	let chatLoading = $state(false);
+	let chatSeen = $state('');
+	const chatSeenKey = $derived(`thotex_chat_seen_${projectId}`);
+	const chatOpen = $derived(sideOpen && sideTab === 'chat');
+	const chatUnread = $derived(
+		chatOpen ? 0 : chat.filter((m) => m.created_at > chatSeen && m.user_id !== me?.user_id).length
+	);
+
+	async function pollChat() {
+		if (!projectId) return;
+		const last = chat[chat.length - 1]?.created_at;
+		if (chat.length === 0) chatLoading = true;
+		try {
+			const fresh = await listChat(projectId, last);
+			if (fresh.length) {
+				const seen = new Set(chat.map((m) => m.id));
+				chat = [...chat, ...fresh.filter((m) => !seen.has(m.id))];
+			}
+			if (!chatSeen) {
+				try {
+					chatSeen = localStorage.getItem(chatSeenKey) ?? '';
+				} catch {
+					/* ignore */
+				}
+			}
+		} catch (e) {
+			if (!sessionExpired(e)) console.warn('chat unavailable', e);
+		} finally {
+			chatLoading = false;
+		}
+	}
+
+	async function sendChat(body: string): Promise<boolean> {
+		try {
+			await postChat(projectId, body);
+			await pollChat();
+			return true;
+		} catch (e) {
+			fail('Message not sent', e);
+			return false;
+		}
+	}
+
+	// Mark chat as read while it is open.
+	$effect(() => {
+		const last = chat[chat.length - 1]?.created_at;
+		if (chatOpen && last && last > chatSeen) {
+			chatSeen = last;
+			try {
+				localStorage.setItem(chatSeenKey, last);
+			} catch {
+				/* ignore */
+			}
+		}
+	});
+
+	// Poll chat fast while it is open, slowly otherwise; comments while reviewing.
+	$effect(() => {
+		const open = chatOpen;
+		const reviewing = sideOpen && sideTab === 'review';
+		const t1 = setInterval(() => void pollChat(), open ? 4000 : 20000);
+		const t2 = reviewing ? setInterval(() => void loadComments(), 15000) : undefined;
+		return () => {
+			clearInterval(t1);
+			if (t2) clearInterval(t2);
+		};
+	});
+
 	// ---- layout ----
 
 	function setLayout(l: LayoutMode) {
@@ -763,13 +1110,16 @@
 	const ed = (fn: (v: EditorView) => void) => () => {
 		if (editorView) fn(editorView);
 	};
-	const noEditor = $derived(!editorView || !activePath);
+	const noEditor = $derived(!editorView || !activePath || activeIsBinary || !!versionSel);
+	const noEdit = $derived(noEditor || !canWrite);
 
 	const fileMenu = $derived<MenuItem[]>([
-		{ label: 'New file', icon: 'file-plus', onSelect: () => (pathDialog = { mode: 'new', initial: '' }) },
-		{ label: 'Upload file', icon: 'upload', onSelect: () => uploadInput?.click() },
+		{ label: 'New file', icon: 'file-plus', disabled: !canWrite, onSelect: () => (pathDialog = { mode: 'new', initial: '' }) },
+		{ label: 'Upload file', icon: 'upload', disabled: !canWrite, onSelect: () => uploadInput?.click() },
+		{ label: 'Share', icon: 'users', onSelect: () => (showShare = true) },
 		{ kind: 'separator' },
-		{ label: 'Save', icon: 'save', shortcut: 'Ctrl+S', disabled: dirtyPaths.length === 0, onSelect: () => void doSave() },
+		{ label: 'Save', icon: 'save', shortcut: 'Ctrl+S', disabled: dirtyPaths.length === 0 || !canWrite, onSelect: () => void doSave() },
+		{ label: 'History', icon: 'history', onSelect: () => openSide('versions') },
 		{ label: 'Word count', icon: 'hash', disabled: !active, onSelect: () => (showWordCount = true) },
 		{ kind: 'separator' },
 		{ label: 'Download PDF', icon: 'download', disabled: !pdfUrl, onSelect: downloadPdf },
@@ -778,21 +1128,21 @@
 	]);
 
 	const editMenu = $derived<MenuItem[]>([
-		{ label: 'Undo', shortcut: 'Ctrl+Z', disabled: noEditor, onSelect: ed((v) => undo(v)) },
-		{ label: 'Redo', shortcut: 'Ctrl+Y', disabled: noEditor, onSelect: ed((v) => redo(v)) },
+		{ label: 'Undo', shortcut: 'Ctrl+Z', disabled: noEdit, onSelect: ed((v) => undo(v)) },
+		{ label: 'Redo', shortcut: 'Ctrl+Y', disabled: noEdit, onSelect: ed((v) => redo(v)) },
 		{ kind: 'separator' },
 		{ label: 'Find & replace', shortcut: 'Ctrl+F', disabled: noEditor, onSelect: ed((v) => openSearchPanel(v)) },
 		{ label: 'Search project', shortcut: 'Ctrl+Shift+F', onSelect: () => openSide('search') },
 		{ label: 'Select all', shortcut: 'Ctrl+A', disabled: noEditor, onSelect: ed((v) => selectAll(v)) },
 		{ kind: 'separator' },
-		{ label: 'Toggle comment', shortcut: 'Ctrl+/', disabled: noEditor, onSelect: ed(toggleComment) }
+		{ label: 'Toggle comment', shortcut: 'Ctrl+/', disabled: noEdit, onSelect: ed(toggleComment) }
 	]);
 
 	const insertMenu = $derived<MenuItem[]>([
 		{
 			label: 'Math',
 			icon: 'sigma',
-			disabled: noEditor,
+			disabled: noEdit,
 			submenu: [
 				{ label: 'Inline math', onSelect: ed((v) => insertSnippet(v, SNIPPETS.inlineMath)) },
 				{ label: 'Display math', onSelect: ed((v) => insertSnippet(v, SNIPPETS.displayMath)) },
@@ -800,16 +1150,16 @@
 				{ label: 'Aligned equations', onSelect: ed((v) => insertSnippet(v, SNIPPETS.align)) }
 			]
 		},
-		{ label: 'Figure', icon: 'image', disabled: noEditor, onSelect: ed((v) => insertSnippet(v, SNIPPETS.figure)) },
-		{ label: 'Table', icon: 'table', disabled: noEditor, onSelect: ed((v) => insertSnippet(v, SNIPPETS.table)) },
+		{ label: 'Figure', icon: 'image', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.figure)) },
+		{ label: 'Table', icon: 'table', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.table)) },
 		{ kind: 'separator' },
-		{ label: 'Citation', icon: 'quote', disabled: noEditor, onSelect: ed((v) => insertSnippet(v, SNIPPETS.cite)) },
-		{ label: 'Cross reference', icon: 'at', disabled: noEditor, onSelect: ed((v) => insertSnippet(v, SNIPPETS.ref)) },
-		{ label: 'Link', icon: 'link', disabled: noEditor, onSelect: ed((v) => insertSnippet(v, SNIPPETS.link)) },
-		{ label: 'Footnote', disabled: noEditor, onSelect: ed((v) => insertSnippet(v, SNIPPETS.footnote)) },
+		{ label: 'Citation', icon: 'quote', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.cite)) },
+		{ label: 'Cross reference', icon: 'at', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.ref)) },
+		{ label: 'Link', icon: 'link', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.link)) },
+		{ label: 'Footnote', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.footnote)) },
 		{ kind: 'separator' },
-		{ label: 'Title block', disabled: noEditor, onSelect: ed((v) => insertSnippet(v, SNIPPETS.title)) },
-		{ label: 'Abstract', disabled: noEditor, onSelect: ed((v) => insertSnippet(v, SNIPPETS.abstract)) }
+		{ label: 'Title block', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.title)) },
+		{ label: 'Abstract', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.abstract)) }
 	]);
 
 	const layoutItems = $derived<MenuItem[]>([
@@ -847,15 +1197,15 @@
 	]);
 
 	const formatMenu = $derived<MenuItem[]>([
-		{ label: 'Bold', icon: 'bold', shortcut: 'Ctrl+B', disabled: noEditor, onSelect: ed((v) => wrap(v, '\\textbf{', '}')) },
-		{ label: 'Italics', icon: 'italic', shortcut: 'Ctrl+I', disabled: noEditor, onSelect: ed((v) => wrap(v, '\\textit{', '}')) },
-		{ label: 'Bullet list', icon: 'list', disabled: noEditor, onSelect: ed((v) => insertList(v, 'itemize')) },
-		{ label: 'Numbered list', icon: 'list-ordered', disabled: noEditor, onSelect: ed((v) => insertList(v, 'enumerate')) },
+		{ label: 'Bold', icon: 'bold', shortcut: 'Ctrl+B', disabled: noEdit, onSelect: ed((v) => wrap(v, '\\textbf{', '}')) },
+		{ label: 'Italics', icon: 'italic', shortcut: 'Ctrl+I', disabled: noEdit, onSelect: ed((v) => wrap(v, '\\textit{', '}')) },
+		{ label: 'Bullet list', icon: 'list', disabled: noEdit, onSelect: ed((v) => insertList(v, 'itemize')) },
+		{ label: 'Numbered list', icon: 'list-ordered', disabled: noEdit, onSelect: ed((v) => insertList(v, 'enumerate')) },
 		{ kind: 'separator' },
 		{
 			label: 'Paragraph styles',
 			icon: 'heading',
-			disabled: noEditor,
+			disabled: noEdit,
 			submenu: [
 				{ label: 'Normal', checked: heading === null, onSelect: ed((v) => setHeading(v, null)) },
 				{ label: 'Chapter', checked: heading === 'chapter', onSelect: ed((v) => setHeading(v, 'chapter')) },
@@ -902,7 +1252,19 @@
 	];
 
 	const wordStats = $derived(showWordCount && active ? countWords(active.content) : null);
-	const statusLabel = $derived(saving ? 'Saving…' : dirtyPaths.length > 0 ? (collabOn ? 'Unsaved — Ctrl+S' : 'Unsaved') : 'All changes saved');
+	const statusLabel = $derived(
+		!canWrite
+			? 'View only'
+			: collabOn
+				? 'Live — changes sync instantly'
+				: saving
+				? 'Saving…'
+				: dirtyPaths.length > 0
+					? collabOn
+						? 'Unsaved — Ctrl+S'
+						: 'Unsaved'
+					: 'All changes saved'
+	);
 	const showEditor = $derived(prefs.layout !== 'pdf');
 	const showPdf = $derived(prefs.layout !== 'editor' && !focusMode);
 	const showSide = $derived(sideOpen && !focusMode);
@@ -939,15 +1301,18 @@
 		</div>
 		<div class="top-actions">
 			<button
-				class="btn live-btn"
+				class="btn ghost live-btn"
 				class:on={collabOn}
 				disabled={!activePath}
 				aria-pressed={collabOn}
 				title={collabOn ? 'Disconnect live collaboration for this file' : 'Edit this file live with collaborators'}
 				onclick={() => (collabOn ? void disableCollab() : enableCollab())}
 			>
-				<Icon name={collabOn ? 'radio' : 'users'} size={15} />
+				<Icon name="radio" size={15} />
 				<span class="hide-sm">{collabOn ? 'Live' : 'Go live'}</span>
+			</button>
+			<button class="btn primary share-btn" onclick={() => (showShare = true)} title="Share this project">
+				<Icon name="users" size={15} /><span class="hide-sm">Share</span>
 			</button>
 			<Menu items={layoutItems} label="Layout options" triggerClass="btn ghost" align="end">
 				{#snippet trigger()}<Icon name="layout" size={15} /><span class="hide-sm">Layout</span>{/snippet}
@@ -978,7 +1343,16 @@
 			<nav class="rail" aria-label="Panels">
 				<button class="rail-btn" class:active={showSide && sideTab === 'files'} aria-pressed={showSide && sideTab === 'files'} title="File tree" aria-label="File tree" onclick={() => openSide('files')}><Icon name="files" size={18} /></button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'search'} aria-pressed={showSide && sideTab === 'search'} title="Project search (Ctrl+Shift+F)" aria-label="Project search" onclick={() => openSide('search')}><Icon name="search" size={18} /></button>
-				<button class="rail-btn" class:active={showSide && sideTab === 'history'} aria-pressed={showSide && sideTab === 'history'} title="Compile history" aria-label="Compile history" onclick={() => openSide('history')}><Icon name="history" size={18} /></button>
+				<button class="rail-btn" class:active={showSide && sideTab === 'review'} aria-pressed={showSide && sideTab === 'review'} title="Review (comments)" aria-label="Review" onclick={() => openSide('review')}>
+					<Icon name="quote" size={18} />
+					{#if openThreadCount > 0}<span class="rail-badge">{openThreadCount}</span>{/if}
+				</button>
+				<button class="rail-btn" class:active={showSide && sideTab === 'chat'} aria-pressed={showSide && sideTab === 'chat'} title="Chat" aria-label="Chat" onclick={() => openSide('chat')}>
+					<Icon name="message" size={18} />
+					{#if chatUnread > 0}<span class="rail-badge hot">{chatUnread}</span>{/if}
+				</button>
+				<button class="rail-btn" class:active={showSide && sideTab === 'versions'} aria-pressed={showSide && sideTab === 'versions'} title="File history" aria-label="File history" onclick={() => openSide('versions')}><Icon name="history" size={18} /></button>
+				<button class="rail-btn" class:active={showSide && sideTab === 'builds'} aria-pressed={showSide && sideTab === 'builds'} title="Compile history" aria-label="Compile history" onclick={() => openSide('builds')}><Icon name="archive" size={18} /></button>
 				<span class="rail-grow"></span>
 				<button class="rail-btn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick={() => (showShortcuts = true)}><Icon name="help" size={18} /></button>
 				<button class="rail-btn" title="Settings" aria-label="Settings" onclick={() => (showSettings = true)}><Icon name="settings" size={18} /></button>
@@ -994,6 +1368,7 @@
 								</div>
 							{:else}
 								<FileTree
+									readOnly={!canWrite}
 									files={filePaths}
 									{activePath}
 									dirtyPath={dirty && activePath ? activePath : null}
@@ -1014,7 +1389,39 @@
 						</div>
 						<FileOutline items={outline} currentLine={cursorLine} onJump={(l) => editorView && gotoLine(editorView, l)} />
 					{:else if sideTab === 'search'}
-						<ProjectSearch files={filePaths} getContent={contentOf} onOpen={(p, l) => void openFile(p, l)} onClose={() => (sideTab = 'files')} />
+						<ProjectSearch files={textPaths} getContent={contentOf} onOpen={(p, l) => void openFile(p, l)} onClose={() => (sideTab = 'files')} />
+					{:else if sideTab === 'versions'}
+						<HistoryPanel
+							{projectId}
+							{activePath}
+							selectedId={versionSel?.version.id ?? null}
+							refreshKey={historyRefresh}
+							onSelect={selectVersion}
+							onClose={() => {
+								versionSel = null;
+								sideTab = 'files';
+							}}
+						/>
+					{:else if sideTab === 'review'}
+						<ReviewPanel
+							{threads}
+							{activePath}
+							{canWrite}
+							myUserId={me?.user_id ?? null}
+							isOwner={myRole === 'owner'}
+							draft={reviewDraft && reviewDraft.path === activePath ? reviewDraft : null}
+							{activeThreadId}
+							onCreate={submitComment}
+							onCancelDraft={() => (reviewDraft = null)}
+							onStartDraft={startComment}
+							onReply={replyComment}
+							onResolve={(id, r) => void resolveThread(id, r)}
+							onDelete={(id) => void removeComment(id)}
+							onFocusThread={focusThread}
+							onClose={() => (sideTab = 'files')}
+						/>
+					{:else if sideTab === 'chat'}
+						<ChatPanel messages={chat} myUserId={me?.user_id ?? null} loading={chatLoading} onSend={sendChat} onClose={() => (sideTab = 'files')} />
 					{:else}
 						<BuildHistory
 							{history}
@@ -1059,13 +1466,38 @@
 							</div>
 						{/each}
 					</div>
-					<EditorToolbar view={activePath ? editorView : null} {heading} disabled={!activePath || contentLoading} />
+					{#if !versionSel && !activeIsBinary}
+						<EditorToolbar
+							view={activePath ? editorView : null}
+							{heading}
+							disabled={!activePath || contentLoading || !canWrite}
+							onComment={canWrite ? startComment : undefined}
+						/>
+					{/if}
+					{#if !canWrite}
+						<p class="banner info"><Icon name="info" size={15} /> View only — you can read, compile, and chat. Ask the owner for edit access.</p>
+					{/if}
 					{#if collabError}
 						<p class="banner error" role="alert"><Icon name="alert-circle" size={15} /> {collabError}</p>
 					{/if}
 					<div class="editor-wrap">
-						{#if contentLoading}
+						{#if versionSel}
+							<HistoryView
+								{projectId}
+								version={versionSel.version}
+								previous={versionSel.previous}
+								current={filePaths.includes(versionSel.version.path) ? versionCurrent : null}
+								{canWrite}
+								onRestore={(v) => void doRestore(v)}
+								onLabel={(v, l) => void doLabel(v, l)}
+								onClose={() => (versionSel = null)}
+							/>
+						{:else if contentLoading}
 							<div class="center muted"><div class="spinner" aria-hidden="true"></div> Loading file…</div>
+						{:else if activePath && activeIsBinary}
+							{#key activePath}
+								<BinaryPreview {projectId} path={activePath} size={files.find((f) => f.path === activePath)?.size} />
+							{/key}
 						{:else if activePath && active}
 							{#key editorKey}
 								<LatexEditor
@@ -1076,14 +1508,17 @@
 									onCompile={() => void compile()}
 									{onCursor}
 									{onViewReady}
+									readOnly={!canWrite}
+									{highlights}
+									{onHighlightClick}
 									extraExtensions={collabOn ? collabExtensions : []}
 								/>
 							{/key}
 						{:else if !filesLoading}
 							<div class="center empty-editor">
 								<h2>No file open</h2>
-								<p>Pick a file from the tree, or start a new one.</p>
-								<button class="btn primary" onclick={() => (pathDialog = { mode: 'new', initial: '' })}><Icon name="file-plus" /> New file</button>
+								<p>Pick a file from the tree{canWrite ? ', or start a new one' : ''}.</p>
+								<button hidden={!canWrite} class="btn primary" onclick={() => (pathDialog = { mode: 'new', initial: '' })}><Icon name="file-plus" /> New file</button>
 							</div>
 						{/if}
 					</div>
@@ -1252,6 +1687,27 @@
 	{/if}
 </Modal>
 
+<Modal open={conflict !== null} title="Someone else changed this file" onClose={() => (conflict = null)} width="460px">
+	<p class="confirm-text">
+		<strong class="mono">{conflict?.path}</strong> was saved by a collaborator after you opened it, so your changes were not saved over theirs.
+	</p>
+	<p class="confirm-text muted-note">Tip: turn on <strong>Go live</strong> to edit together in real time without conflicts. Every saved version stays in History.</p>
+	{#snippet footer()}
+		<button class="btn" onclick={() => void resolveConflict(false)}>Use their version</button>
+		<button class="btn primary" onclick={() => void resolveConflict(true)}>Keep mine</button>
+	{/snippet}
+</Modal>
+
+<ShareModal
+	open={showShare}
+	{projectId}
+	{projectName}
+	{myRole}
+	myUserId={me?.user_id ?? null}
+	onClose={() => (showShare = false)}
+	onLeft={() => goto('/projects')}
+/>
+
 <SettingsModal open={showSettings} onClose={() => (showSettings = false)} {rootFile} {texFiles} onRootFile={setRoot} />
 <ShortcutsModal open={showShortcuts} onClose={() => (showShortcuts = false)} />
 
@@ -1415,6 +1871,28 @@
 		border-radius: 0 3px 3px 0;
 		background: var(--c-primary);
 	}
+	.rail-badge {
+		position: absolute;
+		top: 2px;
+		right: 0;
+		min-width: 15px;
+		height: 15px;
+		padding: 0 4px;
+		border-radius: var(--radius-full);
+		background: var(--c-accent-solid);
+		color: var(--c-accent-fg);
+		font-size: 9.5px;
+		font-weight: 700;
+		line-height: 15px;
+		text-align: center;
+	}
+	.rail-badge.hot {
+		background: var(--c-error);
+		color: var(--c-bg);
+	}
+	.share-btn {
+		height: 30px;
+	}
 	.rail-grow {
 		flex: 1;
 	}
@@ -1566,6 +2044,10 @@
 		margin: 0;
 		padding: var(--space-2) var(--space-3);
 		font-size: 12.5px;
+	}
+	.banner.info {
+		background: var(--c-info-soft);
+		color: var(--c-info);
 	}
 	.banner.error {
 		background: var(--c-error-soft);
@@ -1811,6 +2293,11 @@
 	}
 	.confirm-text {
 		margin: 0;
+	}
+	.muted-note {
+		margin-top: var(--space-3);
+		font-size: 12.5px;
+		color: var(--c-muted);
 	}
 	.wc-file {
 		margin: 0 0 var(--space-3);

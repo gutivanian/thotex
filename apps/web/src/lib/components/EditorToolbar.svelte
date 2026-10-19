@@ -12,9 +12,11 @@
 		/** Heading command on the cursor line (for the style label). */
 		heading: string | null;
 		disabled?: boolean;
+		/** Start a review comment on the selection (hidden when absent). */
+		onComment?: () => void;
 	}
 
-	let { view, heading, disabled = false }: Props = $props();
+	let { view, heading, disabled = false, onComment }: Props = $props();
 
 	let symbolsOpen = $state(false);
 	let symRoot = $state<HTMLDivElement | null>(null);
@@ -127,6 +129,10 @@
 		<button class="icon-btn" title="Bulleted list" aria-label="Bulleted list" disabled={!view} onclick={run((v) => insertList(v, 'itemize'))}><Icon name="list" /></button>
 		<button class="icon-btn" title="Numbered list" aria-label="Numbered list" disabled={!view} onclick={run((v) => insertList(v, 'enumerate'))}><Icon name="list-ordered" /></button>
 	</div>
+	{#if onComment}
+		<span class="sep opt-2"></span>
+		<button class="icon-btn opt-2" title="Add comment on selection" aria-label="Add comment" disabled={!view} onclick={onComment}><Icon name="quote" /></button>
+	{/if}
 	<Menu items={moreItems} label="More editor toolbar items" triggerClass="icon-btn" disabled={!view} title="More">
 		{#snippet trigger()}<Icon name="more" />{/snippet}
 	</Menu>

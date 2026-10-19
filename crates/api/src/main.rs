@@ -7,12 +7,17 @@
 //!   DATABASE_URL=postgres://thotex:<password>@127.0.0.1:5432/thotex cargo run -p thotex-api
 //! or rely on the fallback to /home/hatch/.config/thotex/pg.env (mode 600).
 
+mod access;
 mod auth;
 mod builds;
+mod chat;
 mod collab;
+mod comments;
 mod error;
 mod files;
+mod history;
 mod projects;
+mod sharing;
 mod ws_proxy;
 
 use std::collections::HashMap;
@@ -49,17 +54,30 @@ async fn main() {
         std::process::exit(1);
     });
 
+    // Extra origins (comma-separated) via THOTEX_CORS_ORIGINS, e.g. a local
+    // dev server on another port.
+    let mut origins = vec![
+        "http://127.0.0.1:5173".parse().expect("valid CORS origin"),
+        "https://thotex.gutivanian.id"
+            .parse()
+            .expect("valid CORS origin"),
+    ];
+    for o in std::env::var("THOTEX_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+    {
+        match o.trim().parse() {
+            Ok(v) if !o.trim().is_empty() => origins.push(v),
+            _ => {}
+        }
+    }
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::list([
-            "http://127.0.0.1:5173".parse().expect("valid CORS origin"),
-            "https://thotex.gutivanian.id"
-                .parse()
-                .expect("valid CORS origin"),
-        ]))
+        .allow_origin(AllowOrigin::list(origins))
         .allow_methods([
             Method::GET,
             Method::POST,
             Method::PUT,
+            Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
         ])
@@ -72,6 +90,10 @@ async fn main() {
         .merge(projects::routes())
         .merge(files::routes())
         .merge(builds::routes())
+        .merge(sharing::routes())
+        .merge(history::routes())
+        .merge(comments::routes())
+        .merge(chat::routes())
         .merge(collab::routes());
 
     let app = Router::new()
@@ -101,13 +123,15 @@ async fn main() {
 
     let app = app.layer(cors).with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3001")
+    // THOTEX_BIND overrides the listen address (default 127.0.0.1:3001).
+    let bind = std::env::var("THOTEX_BIND").unwrap_or_else(|_| "127.0.0.1:3001".to_string());
+    let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .unwrap_or_else(|e| {
-            eprintln!("FATAL: cannot bind 127.0.0.1:3001: {e}");
+            eprintln!("FATAL: cannot bind {bind}: {e}");
             std::process::exit(1);
         });
-    println!("thotex-api listening on 127.0.0.1:3001");
+    println!("thotex-api listening on {bind}");
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("FATAL: server error: {e}");
         std::process::exit(1);

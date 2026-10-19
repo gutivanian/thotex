@@ -30,7 +30,9 @@ export function collabUrl(): string {
 	// so the browser only ever talks to the same origin.
 	return (
 		import.meta.env.VITE_COLLAB_URL ??
-		(import.meta.env.DEV ? 'ws://127.0.0.1:1234' : `wss://${location.host}/collab`)
+		(import.meta.env.DEV
+			? 'ws://127.0.0.1:1234'
+			: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab`)
 	);
 }
 

@@ -48,7 +48,7 @@ mathematics, lists, tables and cross references. Edit anything and press
 
 \section{Introduction}\label{sec:intro}
 ThoTeX compiles with \emph{XeLaTeX}, so Unicode text works out of the box:
-naïve café, Ελληνικά, and Bahasa Indonesia.
+naïve café, Zürich, and Bahasa Indonesia.
 
 \section{Mathematics}\label{sec:math}
 Inline math sits in the text, like $e^{i\pi} + 1 = 0$. Displayed equations

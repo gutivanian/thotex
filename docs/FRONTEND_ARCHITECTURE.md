@@ -246,10 +246,22 @@ Per-viewer preferences (theme, editor settings, layout, panel sizes) are
 stored in `localStorage` (`src/lib/prefs.svelte.ts`); they are UI state, not
 project data.
 
-Not implemented because the API has no endpoint for them yet: version
-history, review/comments, chat, sharing, binary uploads (the files API stores
-text only — uploads of binary files are refused client-side), server-side
-rename (rename is copy + delete).
+Collaboration features (added the same day, backed by migration 003):
+
+- **Share** (top bar) — invite by email as editor/viewer, link sharing,
+  leave/remove. Viewers get a read-only editor and file tree.
+- **Review** (rail) — comment threads on selected text, highlighted in the
+  editor; reply, resolve/reopen, delete.
+- **Chat** (rail) — project chat, polled every 4 s while open (20 s otherwise,
+  for the unread badge).
+- **History** (rail) — versions per file or project; diff against the current
+  file or the previous version; labels; restore.
+- **Binary files** — images/PDFs upload as bytes, preview in the editor pane,
+  and are copied into every compile.
+- **Live by default for shared projects** — projects with more than one member
+  open in real-time (Yjs) mode; outside live mode, saves carry the file's
+  `updated_at` and a collaborator's newer save produces a conflict dialog
+  instead of being overwritten.
 
 - Current project and branch indicators.
 - Collaboration connection status.

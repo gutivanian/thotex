@@ -15,17 +15,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::{auth::AuthUser, error::ApiError, AppState};
+use crate::{access::require_read, auth::AuthUser, error::ApiError, AppState};
 
 /// Only engine the Phase 1 worker implements.
 const ALLOWED_ENGINE: &str = "xelatex";
 /// Max builds in a non-terminal state per project.
 const MAX_ACTIVE_BUILDS: i64 = 2;
 
-/// Filesystem root under which the worker stores validated artifacts.
-/// Served only after an ownership check; the path prefix is re-verified here
-/// so a tampered `artifact_path` value can never escape this directory.
-const ARTIFACTS_DIR: &str = "/home/hatch/workspace/thotex/artifacts";
+/// Filesystem root under which the worker stores validated artifacts
+/// (`THOTEX_ARTIFACTS_DIR`, defaulting to the dev-VM path). Served only after
+/// an access check; the path prefix is re-verified here so a tampered
+/// `artifact_path` value can never escape this directory.
+fn artifacts_dir() -> String {
+    std::env::var("THOTEX_ARTIFACTS_DIR")
+        .unwrap_or_else(|_| "/home/hatch/workspace/thotex/artifacts".to_string())
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -71,8 +75,8 @@ type BuildRow = (
     Option<String>,        // artifact_path
 );
 
-/// Fetch a build only if the caller owns its project.
-/// A non-owner gets the same 404 as a nonexistent build.
+/// Fetch a build only if the caller can access its project (any role).
+/// Anyone else gets the same 404 as a nonexistent build.
 async fn owned_build(
     state: &AppState,
     user_id: Uuid,
@@ -83,7 +87,9 @@ async fn owned_build(
                 b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path
          FROM builds b
          JOIN projects p ON p.id = b.project_id
-         WHERE b.id = $1 AND p.owner_id = $2",
+         WHERE b.id = $1
+           AND (p.owner_id = $2 OR EXISTS (
+                SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $2))",
     )
     .bind(build_id)
     .bind(user_id)
@@ -115,17 +121,8 @@ async fn create_build(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateBuildRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
-    // Owner-only, same 404 as a nonexistent project.
-    let exists: Option<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM projects WHERE id = $1 AND owner_id = $2")
-            .bind(project_id)
-            .bind(auth.user_id)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
-    if exists.is_none() {
-        return Err(ApiError::not_found("project"));
-    }
+    // Any member may compile (viewers too, as in Overleaf).
+    require_read(&state, auth.user_id, project_id).await?;
 
     let engine = body.engine.as_deref().unwrap_or(ALLOWED_ENGINE);
     if engine != ALLOWED_ENGINE {
@@ -181,22 +178,13 @@ async fn get_build(
     Ok(Json(json!({ "data": to_dto(&row) })))
 }
 
-/// Build history for a project, newest first. Owner-only (404 otherwise).
+/// Build history for a project, newest first. Any member (404 otherwise).
 async fn list_builds(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(project_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let exists: Option<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM projects WHERE id = $1 AND owner_id = $2")
-            .bind(project_id)
-            .bind(auth.user_id)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(ApiError::internal)?;
-    if exists.is_none() {
-        return Err(ApiError::not_found("project"));
-    }
+    require_read(&state, auth.user_id, project_id).await?;
 
     let rows: Vec<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
@@ -228,7 +216,8 @@ async fn get_artifact(
 
     // Defense in depth: the worker writes under ARTIFACTS_DIR/<build_id>/.
     // Never serve a path that escapes it, even if the DB value was tampered.
-    let artifacts_root = std::path::Path::new(ARTIFACTS_DIR);
+    let artifacts_dir = artifacts_dir();
+    let artifacts_root = std::path::Path::new(&artifacts_dir);
     let candidate = artifacts_root.join(format!("{build_id}/output.pdf"));
     if artifact_path != candidate.to_string_lossy() {
         eprintln!("artifact path mismatch for build {build_id}: {artifact_path}");
@@ -262,7 +251,7 @@ async fn cancel_build(
     auth: AuthUser,
     Path(build_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Owner check first: non-owners get 404 without learning anything else.
+    // Access check first: outsiders get 404 without learning anything else.
     owned_build(&state, auth.user_id, build_id).await?;
 
     // Idempotent and race-free: one atomic UPDATE moves any non-terminal
