@@ -150,7 +150,14 @@
 			user: { name: me?.display_name || me?.email || email || 'Collaborator', color: userColor(me?.user_id ?? email ?? '') }
 		});
 		session.provider.on('authenticationFailed', (e: { reason?: string }) => {
-			collabError = `Collaboration auth failed${e?.reason ? `: ${e.reason}` : ''}.`;
+			if (collabSession !== session) return;
+			// Never leave the user typing into an empty, unsynced document:
+			// drop back to normal editing with the stored file.
+			teardownCollab();
+			toast(`Live editing unavailable${e?.reason ? ` (${e.reason})` : ''} — edits are saved normally.`, 'error');
+			void reloadFile(path).then(() => {
+				if (activePath === path) editorKey += 1;
+			});
 		});
 		// First sync carries the server-seeded document: adopt it as the save baseline.
 		let syncedOnce = false;
