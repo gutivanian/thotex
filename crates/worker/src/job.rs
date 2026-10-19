@@ -289,8 +289,30 @@ async fn validate_success(
             let public_id = format!("thotex/{}", job.id);
             match crate::cloudinary::upload_pdf(&cfg, &dest, &public_id).await {
                 Ok(url) => {
-                    println!("build {}: uploaded to CDN", job.id);
-                    Some(url)
+                    // Verify the CDN URL is actually accessible (e.g. account
+                    // email verified). If delivery is blocked, fall back to
+                    // local serving instead of storing a dead URL.
+                    match reqwest::Client::new().head(&url).send().await {
+                        Ok(resp) if resp.status().is_success() => {
+                            println!("build {}: uploaded to CDN", job.id);
+                            Some(url)
+                        }
+                        Ok(resp) => {
+                            eprintln!(
+                                "build {}: CDN URL not accessible ({}), using local fallback",
+                                job.id,
+                                resp.status()
+                            );
+                            None
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "build {}: CDN URL check failed ({e}), using local fallback",
+                                job.id
+                            );
+                            None
+                        }
+                    }
                 }
                 Err(e) => {
                     eprintln!(

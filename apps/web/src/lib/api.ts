@@ -458,6 +458,46 @@ async function rawFetch(
 
 /** Download the build artifact as a Blob (Authorization header required). */
 export async function fetchArtifactBlob(buildId: string): Promise<Blob> {
-	const res = await rawFetch(`/api/v1/builds/${encodeURIComponent(buildId)}/artifact`);
+	const token = getToken();
+	const headers: Record<string, string> = {};
+	if (token) headers['Authorization'] = `Bearer ${token}`;
+	// Use manual redirect handling: the API may 302 to an external CDN, and a
+	// 401 from the CDN must NOT be treated as session expiry (see sessionExpired).
+	let res: Response;
+	try {
+		res = await fetch(`${API_URL}/api/v1/builds/${encodeURIComponent(buildId)}/artifact`, {
+			headers,
+			redirect: 'manual'
+		});
+	} catch (e) {
+		throw new ApiError(0, `Could not reach the API: ${e instanceof Error ? e.message : String(e)}`);
+	}
+	if (res.status === 301 || res.status === 302 || res.status === 307 || res.status === 308) {
+		const loc = res.headers.get('location') ?? '';
+		if (/^https?:\/\//i.test(loc)) {
+			// External CDN URL: fetch without auth. A 401 here means the CDN
+			// blocked the asset, not that our session expired.
+			let cdnRes: Response;
+			try {
+				cdnRes = await fetch(loc);
+			} catch (e) {
+				throw new ApiError(0, `Could not reach the CDN: ${e instanceof Error ? e.message : String(e)}`);
+			}
+			if (!cdnRes.ok) {
+				throw new ApiError(
+					502,
+					`CDN returned HTTP ${cdnRes.status} for the PDF (the file may be unavailable)`
+				);
+			}
+			return await cdnRes.blob();
+		}
+		// Relative redirect: follow with auth via rawFetch.
+		res = await rawFetch(`/api/v1/builds/${encodeURIComponent(buildId)}/artifact`);
+		return await res.blob();
+	}
+	if (!res.ok) {
+		const text = await res.text().catch(() => '');
+		throw new ApiError(res.status, text.slice(0, 300) || `HTTP ${res.status}`);
+	}
 	return await res.blob();
 }
