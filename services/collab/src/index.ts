@@ -10,8 +10,9 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { Server } from '@hocuspocus/server';
+import { Server, type Document } from '@hocuspocus/server';
 import { Pool } from 'pg';
+import { merge3, spanEdit } from './merge.js';
 
 const HOST = process.env.COLLAB_HOST ?? '127.0.0.1';
 const PORT = Number(process.env.COLLAB_PORT ?? 1234);
@@ -25,6 +26,8 @@ const MAX_WS_PAYLOAD = 1_000_000; // 1MB per WebSocket frame
 const WS_IDLE_TIMEOUT_MS = 60_000; // drop silent connections
 const STORE_DEBOUNCE_MS = 2_000; // coalesce rapid edits before PG write
 const STORE_MAX_DEBOUNCE_MS = 10_000; // but never delay a write beyond this
+const ROLE_CACHE_MS = 1_000; // how stale a re-checked role may be
+const EXTERNAL_SYNC_MS = 5_000; // how often loaded docs pick up API writes
 
 // ---- config ----
 /**
@@ -104,60 +107,159 @@ async function authenticate(token: string | undefined, documentName: string): Pr
     );
     if (s.rowCount === 0) throw new Error('invalid or expired session');
     const userId: string = s.rows[0].user_id;
-    // Owner, or a member via project_members (viewer connections are read-only).
-    const p = await client.query<{ role: string | null }>(
-      `select case when p.owner_id = $2 then 'owner' else m.role end as role
-       from projects p
-       left join project_members m on m.project_id = p.id and m.user_id = $2
-       where p.id = $1`,
-      [projectId, userId],
-    );
-    const role = p.rows[0]?.role;
+    const role = await queryRole(projectId, userId);
     if (role !== 'owner' && role !== 'editor' && role !== 'viewer') {
       throw new Error('not authorized for this project');
     }
+    // Never open (and later re-create) a file that does not exist: it was
+    // renamed or deleted.
+    const f = await client.query('select 1 from files where project_id = $1 and path = $2', [projectId, path]);
+    if (f.rowCount === 0) throw new Error('file not found');
     return { userId, projectId, path, role };
   } finally {
     client.release();
   }
 }
 
-// ---- persistence ----
-async function loadFileContent(projectId: string, path: string): Promise<string | null> {
-  const r = await pool.query<{ content: string }>(
-    'select content from files where project_id = $1 and path = $2',
-    [projectId, path],
+/** Owner, or a member via project_members (viewer connections are read-only). */
+async function queryRole(projectId: string, userId: string): Promise<string | null> {
+  const p = await pool.query<{ role: string | null }>(
+    `select case when p.owner_id = $2 then 'owner' else m.role end as role
+     from projects p
+     left join project_members m on m.project_id = p.id and m.user_id = $2
+     where p.id = $1`,
+    [projectId, userId],
   );
-  return r.rowCount === 0 ? null : r.rows[0].content;
+  return p.rows[0]?.role ?? null;
 }
 
-async function storeFileContent(
-  projectId: string,
-  path: string,
-  content: string,
-  userId: string | null,
-): Promise<void> {
-  if (content.length > MAX_CONTENT_CHARS) {
-    throw new Error(`document too large (${content.length} chars, max ${MAX_CONTENT_CHARS})`);
-  }
+// Access is re-checked on every inbound message (cached briefly), so a
+// member who is removed or demoted cannot keep editing over a connection
+// that was authenticated earlier.
+const roleCache = new Map<string, { role: string | null; at: number }>();
+async function currentRole(projectId: string, userId: string): Promise<string | null> {
+  const key = `${projectId}:${userId}`;
+  const hit = roleCache.get(key);
+  if (hit && Date.now() - hit.at < ROLE_CACHE_MS) return hit.role;
+  const role = await queryRole(projectId, userId);
+  roleCache.set(key, { role, at: Date.now() });
+  if (roleCache.size > 10_000) roleCache.clear();
+  return role;
+}
+
+// ---- persistence ----
+// What each loaded document was last loaded from / stored as. A files row
+// whose updated_at differs was written outside the live session (API save,
+// restore): it is three-way merged into the live document, never overwritten.
+interface Base {
+  content: string;
+  updatedAt: string;
+}
+const bases = new Map<string, Base>();
+
+/** Replace the shared text with `text` as one minimal edit (broadcast to clients). */
+function applyText(document: Document, text: string): void {
+  const ytext = document.getText(COLLAB_TEXT_NAME);
+  const e = spanEdit(ytext.toString(), text);
+  if (!e) return;
+  document.transact(() => {
+    if (e.remove > 0) ytext.delete(e.index, e.remove);
+    if (e.insert) ytext.insert(e.index, e.insert);
+  }, 'thotex-merge');
+}
+
+async function loadFileRow(projectId: string, path: string): Promise<Base | null> {
+  const r = await pool.query<{ content: string; u: string }>(
+    'select content, updated_at::text as u from files where project_id = $1 and path = $2',
+    [projectId, path],
+  );
+  return r.rowCount === 0 ? null : { content: r.rows[0].content, updatedAt: r.rows[0].u };
+}
+
+/**
+ * Persist the live document. Never inserts: if the row is gone the file was
+ * renamed or deleted, and the live session is closed instead of re-creating
+ * it. If the row changed since we last loaded/stored it, that change is
+ * merged into the live document first.
+ */
+async function storeDocument(documentName: string, document: Document, userId: string | null): Promise<void> {
+  const { projectId, path } = parseDocumentName(documentName);
   const client = await pool.connect();
   try {
     await client.query('begin');
-    // Attribute the history version recorded by the files trigger.
     if (userId) await client.query(`select set_config('thotex.user_id', $1, true)`, [userId]);
-    await client.query(
-      `insert into files (project_id, path, content, updated_at)
-       values ($1, $2, $3, now())
-       on conflict (project_id, path)
-       do update set content = excluded.content, updated_at = now()`,
+    const r = await client.query<{ content: string; u: string }>(
+      'select content, updated_at::text as u from files where project_id = $1 and path = $2 for update',
+      [projectId, path],
+    );
+    if (r.rowCount === 0) {
+      await client.query('rollback');
+      bases.delete(documentName);
+      console.log(`[store] ${documentName}: file no longer exists; closing live session`);
+      server.hocuspocus.closeConnections(documentName);
+      return;
+    }
+    let content = document.getText(COLLAB_TEXT_NAME).toString();
+    const base = bases.get(documentName);
+    if (base && r.rows[0].u !== base.updatedAt) {
+      const merged = merge3(base.content, content, r.rows[0].content);
+      console.log(`[store] ${documentName}: merged an external change`);
+      applyText(document, merged);
+      content = merged;
+    }
+    if (content.length > MAX_CONTENT_CHARS) {
+      throw new Error(`document too large (${content.length} chars, max ${MAX_CONTENT_CHARS})`);
+    }
+    if (content === r.rows[0].content) {
+      await client.query('commit');
+      bases.set(documentName, { content, updatedAt: r.rows[0].u });
+      return;
+    }
+    const w = await client.query<{ u: string }>(
+      `update files set content = $3, updated_at = now()
+       where project_id = $1 and path = $2 returning updated_at::text as u`,
       [projectId, path, content],
     );
     await client.query('commit');
+    bases.set(documentName, { content, updatedAt: w.rows[0].u });
   } catch (e) {
     await client.query('rollback').catch(() => {});
     throw e;
   } finally {
     client.release();
+  }
+}
+
+/** Pull writes made outside the live session into loaded documents. */
+let syncing = false;
+async function syncExternalChanges(): Promise<void> {
+  if (syncing) return;
+  syncing = true;
+  try {
+    for (const [name, document] of server.hocuspocus.documents) {
+      const base = bases.get(name);
+      if (!base) continue;
+      const { projectId, path } = parseDocumentName(name);
+      const row = await loadFileRow(projectId, path);
+      if (!row) {
+        bases.delete(name);
+        console.log(`[sync] ${name}: file no longer exists; closing live session`);
+        server.hocuspocus.closeConnections(name);
+        continue;
+      }
+      if (row.updatedAt === bases.get(name)?.updatedAt) continue;
+      const ours = document.getText(COLLAB_TEXT_NAME).toString();
+      const merged = merge3(base.content, ours, row.content);
+      bases.set(name, row);
+      if (merged !== ours) {
+        console.log(`[sync] ${name}: applied an external change`);
+        applyText(document, merged);
+      }
+    }
+  } catch (e) {
+    console.error('[sync] failed:', e instanceof Error ? e.message : e);
+  } finally {
+    syncing = false;
   }
 }
 
@@ -190,31 +292,42 @@ const server = new Server({
   async onLoadDocument({ document, documentName, context }) {
     const ctx = context as AuthContext;
     const ytext = document.getText(COLLAB_TEXT_NAME);
-    if (ytext.length === 0) {
+    const row = await loadFileRow(ctx.projectId, ctx.path);
+    if (ytext.length === 0 && row && row.content.length > 0) {
       // Fresh document: seed from the files table once.
-      const seeded = await loadFileContent(ctx.projectId, ctx.path);
-      if (seeded !== null && seeded.length > 0) {
-        ytext.insert(0, seeded);
-        console.log(`[seed] ${documentName} <- files (${seeded.length} chars)`);
-      } else {
-        console.log(`[seed] ${documentName}: no file row, starting empty`);
-      }
+      ytext.insert(0, row.content);
+      console.log(`[seed] ${documentName} <- files (${row.content.length} chars)`);
+    }
+    if (row) bases.set(documentName, { content: ytext.toString(), updatedAt: row.updatedAt });
+  },
+
+  async beforeHandleMessage({ context, documentName }) {
+    const ctx = context as AuthContext;
+    if (!ctx?.userId) return;
+    const role = await currentRole(ctx.projectId, ctx.userId);
+    if (role !== ctx.role) {
+      // Removed or role changed: drop the connection; the client reconnects
+      // and is authenticated again with its current access (or refused).
+      console.log(`[access] user=${ctx.userId} doc=${documentName}: ${ctx.role} -> ${role ?? 'none'}; closing`);
+      throw Object.assign(new Error('access changed'), { reason: 'access-changed' });
     }
   },
 
+  async afterUnloadDocument({ documentName }) {
+    bases.delete(documentName);
+  },
+
   async onStoreDocument({ document, documentName, lastContext }) {
-    const ctx = lastContext as AuthContext;
-    const content = document.getText(COLLAB_TEXT_NAME).toString();
-    await storeFileContent(ctx.projectId, ctx.path, content, ctx.userId ?? null);
-    console.log(`[store] ${documentName} -> files (${content.length} chars)`);
+    const ctx = lastContext as AuthContext | undefined;
+    await storeDocument(documentName, document, ctx?.userId ?? null);
+    console.log(`[store] ${documentName} -> files (${document.getText(COLLAB_TEXT_NAME).length} chars)`);
   },
 });
 
 void server.listen().then(() => console.log(`thotex-collab listening on ${HOST}:${PORT}`));
+setInterval(() => void syncExternalChanges(), EXTERNAL_SYNC_MS).unref();
 
 process.on('SIGINT', () => {
   console.log('shutting down…');
   void server.destroy().then(() => pool.end()).then(() => process.exit(0));
 });
-
-void server.listen();

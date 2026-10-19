@@ -146,7 +146,7 @@
 				<Icon name="quote" size={22} />
 				<p>
 					{#if filter === 'open'}
-						No open comments on this file.{#if canWrite} Select some text and press <strong>Comment</strong> (or the speech-bubble in the toolbar).{/if}
+						No open comments on this file.{#if canWrite}{' '}Select some text and press <strong>Comment</strong>.{/if}
 					{:else}
 						No resolved comments.
 					{/if}

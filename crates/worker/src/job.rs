@@ -4,6 +4,7 @@
 //! process group, with a cleared-and-rebuilt environment, optionally dropped
 //! to the `nobody` uid via setpriv (see crate docs for the dev-VM limits).
 
+use std::ffi::OsString;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -165,7 +166,14 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     // while TeX reports that cross-references or labels are not settled yet.
     // The .aux file persists in the output directory between passes.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(BUILD_TIMEOUT_SECS);
+    let stem = Path::new(&job.root_file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main")
+        .to_string();
     let mut pass = 1u32;
+    let mut bib_ran = false;
+    let mut bib_log = String::new();
     let (outcome, stdout, stderr) = loop {
         let mut child = spawn_compiler(config, &job, &src_dir, &out_dir, &job_dir, drop_privs)
             .map_err(|e| format!("spawn compiler: {e}"))?;
@@ -183,7 +191,41 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
                 }
             };
         let succeeded = matches!(outcome, Outcome::Exited(status) if status.success());
-        if succeeded && pass < MAX_PASSES && needs_rerun(&stdout, pass) {
+        // Bibliography (like latexmk): after the first pass wrote the .aux /
+        // .bcf, run biber or bibtex once, then two more passes so citation
+        // labels resolve.
+        if succeeded && pass == 1 && !bib_ran {
+            if let Some(tool) = bibliography_tool(&out_dir, &stem).await {
+                bib_ran = true;
+                let (prog, args, env) = tool.command(config, &src_dir, &out_dir, &stem);
+                let mut child =
+                    spawn_tool(config, &prog, &args, &out_dir, &job_dir, drop_privs, &env)
+                        .map_err(|e| format!("spawn {}: {e}", tool.name()))?;
+                let o = child.stdout.take();
+                let e = child.stderr.take();
+                let out_reader = tokio::spawn(async move { read_capped(o).await });
+                let err_reader = tokio::spawn(async move { read_capped(e).await });
+                match supervise(pool, job.id, &mut child, out_reader, err_reader, deadline).await {
+                    Ok((Outcome::Exited(st), bout, berr)) => {
+                        bib_log = format!(
+                            "\n--- {} (exit {st}) ---\n{}{}",
+                            tool.name(),
+                            String::from_utf8_lossy(&bout),
+                            String::from_utf8_lossy(&berr)
+                        );
+                        pass += 1;
+                        continue;
+                    }
+                    Ok((other, bout, berr)) => break (other, bout, berr),
+                    Err(e) => {
+                        cleanup(&job_dir).await;
+                        return finish_failed(pool, job.id, "WORKER_ERROR", e, String::new()).await;
+                    }
+                }
+            }
+        }
+        let after_bib = bib_ran && pass == 2;
+        if succeeded && pass < MAX_PASSES && (after_bib || needs_rerun(&stdout, pass)) {
             println!("build {}: pass {pass} asks for a rerun", job.id);
             pass += 1;
             continue;
@@ -192,6 +234,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     };
 
     let mut log = String::from_utf8_lossy(&stdout).into_owned();
+    log.push_str(&bib_log);
     if !stderr.is_empty() {
         log.push_str("\n--- stderr ---\n");
         log.push_str(&String::from_utf8_lossy(&stderr));
@@ -351,6 +394,34 @@ fn spawn_compiler(
     job_dir: &Path,
     drop_privs: bool,
 ) -> Result<tokio::process::Child, String> {
+    let args: Vec<OsString> = vec![
+        "-interaction=nonstopmode".into(),
+        "-halt-on-error".into(),
+        format!("-output-directory={}", out_dir.display()).into(),
+        job.root_file.clone().into(),
+    ];
+    spawn_tool(
+        config,
+        &config.xelatex,
+        &args,
+        src_dir,
+        job_dir,
+        drop_privs,
+        &[],
+    )
+}
+
+/// Spawn a TeX tool: explicit argv (never a shell), optional privilege drop,
+/// own process group, and a cleared, job-local environment.
+fn spawn_tool(
+    config: &WorkerConfig,
+    program: &str,
+    args: &[OsString],
+    cwd: &Path,
+    job_dir: &Path,
+    drop_privs: bool,
+    extra_env: &[(&str, OsString)],
+) -> Result<tokio::process::Child, String> {
     let mut std_cmd = if drop_privs {
         let (uid, gid) = config
             .priv_drop
@@ -362,19 +433,16 @@ fn spawn_compiler(
             "--regid",
             &gid.to_string(),
             "--clear-groups",
-            &config.xelatex,
+            program,
         ]);
         c
     } else {
-        std::process::Command::new(&config.xelatex)
+        std::process::Command::new(program)
     };
 
     std_cmd
-        .arg("-interaction=nonstopmode")
-        .arg("-halt-on-error")
-        .arg(format!("-output-directory={}", out_dir.display()))
-        .arg(&job.root_file)
-        .current_dir(src_dir)
+        .args(args)
+        .current_dir(cwd)
         // Minimal, job-local environment: no secrets, no proxy config, no
         // DATABASE_URL can leak into the compiler process.
         .env_clear()
@@ -383,6 +451,7 @@ fn spawn_compiler(
         .env("TEXMFCONFIG", job_dir.join("texmfvar"))
         .env("XDG_CACHE_HOME", job_dir.join("fcache"))
         .env("PATH", "/usr/bin:/bin")
+        .envs(extra_env.iter().map(|(k, v)| (*k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -392,6 +461,74 @@ fn spawn_compiler(
     tokio::process::Command::from(std_cmd)
         .spawn()
         .map_err(|e| e.to_string())
+}
+
+/// Bibliography processor a document asks for after its first pass.
+enum BibTool {
+    Biber,
+    Bibtex,
+}
+
+impl BibTool {
+    fn name(&self) -> &'static str {
+        match self {
+            BibTool::Biber => "biber",
+            BibTool::Bibtex => "bibtex",
+        }
+    }
+
+    /// Program (next to xelatex when present), argv and extra environment.
+    /// Both run in the output directory, where the .aux / .bcf live, and find
+    /// .bib / .bst files in the project sources.
+    fn command(
+        &self,
+        config: &WorkerConfig,
+        src_dir: &Path,
+        out_dir: &Path,
+        stem: &str,
+    ) -> (String, Vec<OsString>, Vec<(&'static str, OsString)>) {
+        let sibling = Path::new(&config.xelatex).with_file_name(self.name());
+        let prog = if sibling.exists() {
+            sibling.to_string_lossy().into_owned()
+        } else {
+            self.name().to_string()
+        };
+        // Trailing ':' keeps TeX's default search path after the sources.
+        let search: OsString = format!("{}:", src_dir.display()).into();
+        match self {
+            BibTool::Biber => (
+                prog,
+                vec![
+                    "--input-directory".into(),
+                    src_dir.as_os_str().to_owned(),
+                    "--output-directory".into(),
+                    out_dir.as_os_str().to_owned(),
+                    stem.into(),
+                ],
+                vec![],
+            ),
+            BibTool::Bibtex => (
+                prog,
+                vec![stem.into()],
+                vec![("BIBINPUTS", search.clone()), ("BSTINPUTS", search)],
+            ),
+        }
+    }
+}
+
+/// biber when biblatex wrote a .bcf, bibtex when the .aux names a database.
+async fn bibliography_tool(out_dir: &Path, stem: &str) -> Option<BibTool> {
+    if tokio::fs::metadata(out_dir.join(format!("{stem}.bcf")))
+        .await
+        .is_ok()
+    {
+        return Some(BibTool::Biber);
+    }
+    let aux = tokio::fs::read(out_dir.join(format!("{stem}.aux")))
+        .await
+        .ok()?;
+    let aux = String::from_utf8_lossy(&aux);
+    aux.contains("\\bibdata{").then_some(BibTool::Bibtex)
 }
 
 /// Make the job directory exclusively owned by the unprivileged compiler user.

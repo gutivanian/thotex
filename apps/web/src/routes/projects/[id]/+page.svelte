@@ -149,6 +149,11 @@
 		const session = createCollabProvider(docNameFor(projectId, path), token, {
 			user: { name: me?.display_name || me?.email || email || 'Collaborator', color: userColor(me?.user_id ?? email ?? '') }
 		});
+		// The server drops the connection when our access changed (removed or
+		// role changed): pick up the new role before the reconnect lands.
+		session.provider.on('close', (e: { event?: { reason?: string } }) => {
+			if (collabSession === session && e?.event?.reason === 'access-changed') void refreshAccess();
+		});
 		session.provider.on('authenticationFailed', (e: { reason?: string }) => {
 			if (collabSession !== session) return;
 			// Never leave the user typing into an empty, unsynced document:
@@ -174,6 +179,24 @@
 		// from the files table (never pre-fill: it would duplicate the seed).
 		buffers[path] = { content: '', saved: '' };
 		editorKey += 1;
+	}
+
+	/** Re-read our role after the server reported an access change. */
+	async function refreshAccess() {
+		try {
+			const proj = await getProject(projectId);
+			const role = proj.role ?? 'owner';
+			if (role !== myRole) {
+				myRole = role;
+				toast(role === 'viewer' ? 'Your access changed to view only.' : `Your access changed to ${role}.`);
+			}
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 404) {
+				teardownCollab();
+				toast('You no longer have access to this project.', 'error');
+				goto('/projects');
+			}
+		}
 	}
 
 	/** Stable per-user colour from the Carmine categorical scale. */
@@ -435,6 +458,19 @@
 			if (collabOn && activePath === path) return;
 			buffers[path] = { content: f.content, saved: f.content, version: f.updated_at };
 		} catch (e) {
+			if (e instanceof ApiError && e.status === 404) {
+				// Renamed or deleted by a collaborator: refresh the tree, drop the tab.
+				toast(`${path} was renamed or deleted by a collaborator.`, 'error');
+				files = await listFiles(projectId).catch(() => files);
+				delete buffers[path];
+				openTabs = openTabs.filter((t) => t !== path);
+				if (activePath === path) {
+					activePath = null;
+					const next = openTabs[0] ?? texFiles[0];
+					if (next) await openFile(next);
+				}
+				return;
+			}
 			fail(`Could not reload ${path}`, e);
 		}
 	}
