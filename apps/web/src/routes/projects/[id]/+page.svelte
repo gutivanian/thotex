@@ -458,7 +458,25 @@
 		saveTimer = setTimeout(() => void saveAll(), 1200);
 	}
 
-	async function saveFile(path: string, force = false): Promise<boolean> {
+	/** In-flight save per path: saves of one file run one after another. */
+	const saveQueue = new Map<string, Promise<boolean>>();
+
+	/**
+	 * Save one file. Saves are serialized per path: an autosave still in
+	 * flight when Ctrl+S / compile saves again would otherwise send the same
+	 * base_updated_at twice and get a false STALE_WRITE on slow connections.
+	 */
+	function saveFile(path: string, force = false): Promise<boolean> {
+		const prev = saveQueue.get(path) ?? Promise.resolve(true);
+		const next = prev.then(() => saveFileNow(path, force));
+		saveQueue.set(path, next);
+		void next.finally(() => {
+			if (saveQueue.get(path) === next) saveQueue.delete(path);
+		});
+		return next;
+	}
+
+	async function saveFileNow(path: string, force: boolean): Promise<boolean> {
 		const b = buffers[path];
 		if (!b || (b.content === b.saved && !force)) return true;
 		if (conflict?.path === path && !force) return false;
@@ -703,7 +721,10 @@
 	async function loadArtifact(id: string, label: string, quiet = false) {
 		try {
 			const blob = await fetchArtifactBlob(id);
-			if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+			// pdf.js may still be reading the previous blob while it swaps
+			// documents; revoking it right away logs ERR_FILE_NOT_FOUND.
+			const old = pdfUrl;
+			if (old) setTimeout(() => URL.revokeObjectURL(old), 30_000);
 			pdfUrl = URL.createObjectURL(blob);
 			pdfLabel = label;
 			if (!quiet) showLogs = false;
