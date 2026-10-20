@@ -27,6 +27,8 @@ export interface Project {
 	role?: ProjectRole;
 	owner_email?: string;
 	owner_name?: string | null;
+	/** Compiled PDFs kept for this project; 0 = unlimited. */
+	pdf_retention?: number;
 }
 
 export interface ProjectFile {

@@ -149,6 +149,14 @@ export async function renameProject(id: string, name: string): Promise<Project> 
 	});
 }
 
+/** Owner-only: how many compiled PDFs to keep (0 = unlimited). */
+export async function setPdfRetention(id: string, pdf_retention: number): Promise<Project> {
+	return request<Project>(`/api/v1/projects/${encodeURIComponent(id)}`, {
+		method: 'PATCH',
+		body: { pdf_retention }
+	});
+}
+
 export async function deleteProject(id: string): Promise<void> {
 	await request<unknown>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }

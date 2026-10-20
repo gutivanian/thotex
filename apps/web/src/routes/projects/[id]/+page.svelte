@@ -33,6 +33,7 @@
 		postChat,
 		restoreVersion,
 		labelVersion,
+		setPdfRetention,
 		logout as apiLogout
 	} from '$lib/api';
 	import {
@@ -247,6 +248,17 @@
 	let showWordCount = $state(false);
 	let confirmDelete = $state<string | null>(null);
 	let folderDialog = $state<string | null>(null);
+	let pdfRetention = $state<number | null>(null);
+
+	async function changePdfRetention(n: number) {
+		try {
+			const p = await setPdfRetention(projectId, n);
+			pdfRetention = p.pdf_retention ?? n;
+			toast(n === 0 ? 'Keeping all compiled PDFs' : `Keeping the ${n} most recent PDFs`, 'success');
+		} catch (e) {
+			fail('Could not change PDF retention', e);
+		}
+	}
 	let uploadInput = $state<HTMLInputElement | null>(null);
 
 	// ---- builds ----
@@ -378,6 +390,7 @@
 			if (projResult.ok) {
 				projectName = projResult.p.name;
 				myRole = projResult.p.role ?? 'owner';
+				pdfRetention = projResult.p.pdf_retention ?? null;
 			} else {
 				if (sessionExpired(projResult.e)) return;
 				const all = await listProjects();
@@ -1896,7 +1909,15 @@
 	onLeft={() => goto('/projects')}
 />
 
-<SettingsModal open={showSettings} onClose={() => (showSettings = false)} {rootFile} {texFiles} onRootFile={setRoot} />
+<SettingsModal
+	open={showSettings}
+	onClose={() => (showSettings = false)}
+	{rootFile}
+	{texFiles}
+	onRootFile={setRoot}
+	{pdfRetention}
+	onPdfRetention={myRole === 'owner' ? (n) => void changePdfRetention(n) : undefined}
+/>
 <ShortcutsModal open={showShortcuts} onClose={() => (showShortcuts = false)} />
 
 <style>

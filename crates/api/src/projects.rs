@@ -41,6 +41,8 @@ struct ProjectDto {
     owner_name: Option<String>,
     /// Last file change (falls back to creation time).
     updated_at: DateTime<Utc>,
+    /// Compiled PDFs the worker keeps for this project; 0 = unlimited.
+    pdf_retention: i32,
 }
 
 type ProjectRow = (
@@ -51,6 +53,7 @@ type ProjectRow = (
     String,
     Option<String>,
     DateTime<Utc>,
+    i32,
 );
 
 fn to_dto(r: ProjectRow) -> ProjectDto {
@@ -62,6 +65,7 @@ fn to_dto(r: ProjectRow) -> ProjectDto {
         owner_email: r.4,
         owner_name: r.5,
         updated_at: r.6,
+        pdf_retention: r.7,
     }
 }
 
@@ -69,7 +73,9 @@ const PROJECT_SELECT: &str = "
     SELECT p.id, p.name, p.created_at,
            CASE WHEN p.owner_id = $1 THEN 'owner' ELSE m.role END AS role,
            u.email, u.display_name,
-           COALESCE((SELECT max(f.updated_at) FROM files f WHERE f.project_id = p.id), p.created_at)
+           COALESCE((SELECT max(f.updated_at) FROM files f WHERE f.project_id = p.id), p.created_at),
+           -- to_jsonb: still answers (default 20) before migration 005 is applied.
+           COALESCE((to_jsonb(p) ->> 'pdf_retention')::int, 20)
     FROM projects p
     JOIN users u ON u.id = p.owner_id
     LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = $1";
@@ -149,20 +155,71 @@ async fn get_project(
     Ok(Json(fetch(&state, auth.user_id, id).await?))
 }
 
+#[derive(Deserialize)]
+struct UpdateProjectRequest {
+    #[serde(default)]
+    name: Option<String>,
+    /// Compiled PDFs to keep; 0 = unlimited.
+    #[serde(default)]
+    pdf_retention: Option<i32>,
+}
+
+/// Largest finite retention accepted (0 means unlimited).
+const MAX_PDF_RETENTION: i32 = 1000;
+
+/// Owner-only project settings: rename and/or PDF retention.
 async fn rename_project(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(id): Path<Uuid>,
-    Json(body): Json<NameRequest>,
+    Json(body): Json<UpdateProjectRequest>,
 ) -> Result<Json<ProjectDto>, ApiError> {
     require_owner(&state, auth.user_id, id).await?;
-    let name = valid_name(&body.name)?;
-    sqlx::query("UPDATE projects SET name = $2 WHERE id = $1")
-        .bind(id)
-        .bind(name)
-        .execute(&state.pool)
-        .await
-        .map_err(ApiError::internal)?;
+    if body.name.is_none() && body.pdf_retention.is_none() {
+        return Err(ApiError::bad_request(
+            "NOTHING_TO_UPDATE",
+            "send name and/or pdf_retention",
+        ));
+    }
+    let name = body.name.as_deref().map(valid_name).transpose()?;
+    if let Some(keep) = body.pdf_retention {
+        if !(0..=MAX_PDF_RETENTION).contains(&keep) {
+            return Err(ApiError::bad_request(
+                "INVALID_RETENTION",
+                format!("pdf_retention must be 0 (unlimited) to {MAX_PDF_RETENTION}"),
+            ));
+        }
+    }
+    if let Some(name) = name {
+        sqlx::query("UPDATE projects SET name = $2 WHERE id = $1")
+            .bind(id)
+            .bind(name)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+    }
+    if let Some(keep) = body.pdf_retention {
+        sqlx::query("UPDATE projects SET pdf_retention = $2 WHERE id = $1")
+            .bind(id)
+            .bind(keep)
+            .execute(&state.pool)
+            .await
+            .map_err(|e| {
+                // 42703 undefined_column: migration 005 not applied yet.
+                if e.as_database_error()
+                    .and_then(|d| d.code())
+                    .is_some_and(|c| c == "42703")
+                {
+                    ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "MIGRATION_PENDING",
+                        "PDF retention is not available until migration 005 is applied",
+                    )
+                } else {
+                    ApiError::internal(e)
+                }
+            })?;
+    }
     Ok(Json(fetch(&state, auth.user_id, id).await?))
 }
 

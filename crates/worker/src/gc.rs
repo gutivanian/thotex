@@ -1,9 +1,10 @@
 //! Artifact retention, run while the worker is idle (at most every
 //! SWEEP_EVERY):
 //!
-//! 1. Per project, only the KEEP_PER_PROJECT newest PDFs are kept; older
-//!    builds lose their local file and CDN copy (the build row and its log
-//!    stay, with `artifact_path`/`artifact_url` cleared).
+//! 1. Per project, only the newest `projects.pdf_retention` PDFs are kept
+//!    (owner setting; 0 = unlimited; DEFAULT_KEEP before migration 005);
+//!    older builds lose their local file and CDN copy (the build row and its
+//!    log stay, with `artifact_path`/`artifact_url` cleared).
 //! 2. Builds uploaded before CDN copies became private still point at a
 //!    public URL: that CDN copy is destroyed (the local file stays and the
 //!    API keeps serving it after its access check).
@@ -23,7 +24,7 @@ use crate::cloudinary::{self, CloudinaryConfig};
 use crate::WorkerConfig;
 
 pub const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
-const KEEP_PER_PROJECT: i64 = 20;
+const DEFAULT_KEEP: i32 = 20;
 const SWEEP_BATCH: i64 = 50;
 
 pub async fn sweep(pool: &PgPool, config: &WorkerConfig) {
@@ -32,16 +33,19 @@ pub async fn sweep(pool: &PgPool, config: &WorkerConfig) {
     let mut privatized = 0usize;
     let mut orphans = 0usize;
 
-    // 1. Builds beyond the newest KEEP_PER_PROJECT PDFs of their project.
+    // 1. Builds beyond their project's retention (0 = keep everything).
+    // to_jsonb: works before migration 005 adds the column.
     let old: Vec<(Uuid, Option<String>)> = match sqlx::query_as(
         "SELECT id, artifact_url FROM (
-             SELECT id, artifact_url, artifact_path,
-                    row_number() OVER (PARTITION BY project_id ORDER BY created_at DESC) AS n
-             FROM builds WHERE status = 'SUCCEEDED'
-               AND (artifact_path IS NOT NULL OR artifact_url IS NOT NULL)
-         ) t WHERE n > $1 LIMIT $2",
+             SELECT b.id, b.artifact_url,
+                    row_number() OVER (PARTITION BY b.project_id ORDER BY b.created_at DESC) AS n,
+                    COALESCE((to_jsonb(p) ->> 'pdf_retention')::int, $1) AS keep
+             FROM builds b JOIN projects p ON p.id = b.project_id
+             WHERE b.status = 'SUCCEEDED'
+               AND (b.artifact_path IS NOT NULL OR b.artifact_url IS NOT NULL)
+         ) t WHERE keep > 0 AND n > keep LIMIT $2",
     )
-    .bind(KEEP_PER_PROJECT)
+    .bind(DEFAULT_KEEP)
     .bind(SWEEP_BATCH)
     .fetch_all(pool)
     .await

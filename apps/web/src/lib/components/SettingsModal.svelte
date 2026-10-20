@@ -10,9 +10,26 @@
 		rootFile: string;
 		texFiles: string[];
 		onRootFile: (p: string) => void;
+		/** Compiled PDFs kept for the project (0 = unlimited); null while unknown. */
+		pdfRetention?: number | null;
+		/** Owner only; omit to show the value read-only. */
+		onPdfRetention?: (n: number) => void;
 	}
 
-	let { open, onClose, rootFile, texFiles, onRootFile }: Props = $props();
+	let { open, onClose, rootFile, texFiles, onRootFile, pdfRetention = null, onPdfRetention }: Props = $props();
+
+	let retentionInput = $state<number | string>('');
+	$effect(() => {
+		retentionInput = pdfRetention === null ? '' : String(pdfRetention);
+	});
+	function commitRetention() {
+		const n = Number(retentionInput);
+		if (!onPdfRetention || !Number.isInteger(n) || n < 0 || n > 1000) {
+			retentionInput = pdfRetention === null ? '' : String(pdfRetention);
+			return;
+		}
+		if (n !== pdfRetention) onPdfRetention(n);
+	}
 
 	let section = $state<'editor' | 'compiler' | 'appearance'>('editor');
 	const sections: { id: typeof section; label: string; icon: IconName }[] = [
@@ -99,6 +116,24 @@
 						<span class="sd">This server compiles with XeLaTeX (Unicode and system fonts via fontspec)</span>
 					</div>
 					<span class="static mono">XeLaTeX</span>
+				</div>
+				<div class="setting">
+					<div class="text">
+						<label class="st" for="pdf-retention">Keep compiled PDFs</label>
+						<span class="sd">Most recent PDFs kept; 0 = all</span>
+					</div>
+					<input
+						id="pdf-retention"
+						class="field narrow"
+						type="number"
+						min="0"
+						max="1000"
+						step="1"
+						disabled={!onPdfRetention}
+						bind:value={retentionInput}
+						onchange={commitRetention}
+						onkeydown={(e) => e.key === 'Enter' && commitRetention()}
+					/>
 				</div>
 				<div class="setting">
 					<div class="text">

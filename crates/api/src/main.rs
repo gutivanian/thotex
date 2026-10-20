@@ -57,6 +57,7 @@ async fn main() {
         eprintln!("FATAL: invalid database configuration: {e}");
         std::process::exit(1);
     });
+    run_migrations(&pool).await;
 
     // Extra origins (comma-separated) via THOTEX_CORS_ORIGINS, e.g. a local
     // dev server on another port.
@@ -216,6 +217,78 @@ async fn harden_response(response: Response) -> Response {
         }
     }
     response
+}
+
+/// Apply `migrations/*.sql` files not yet recorded in `schema_migrations`,
+/// in name order, each in its own transaction. Stops at the first failure
+/// (the API keeps running; the failure is logged). The directory comes from
+/// THOTEX_MIGRATIONS_DIR; a missing directory skips the step.
+async fn run_migrations(pool: &PgPool) {
+    let dir = std::env::var("THOTEX_MIGRATIONS_DIR")
+        .unwrap_or_else(|_| "/home/hatch/workspace/thotex/migrations".to_string());
+    let mut files: Vec<String> = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".sql"))
+            .collect(),
+        Err(e) => {
+            eprintln!("migrations: cannot read {dir} ({e}); skipped");
+            return;
+        }
+    };
+    files.sort();
+    if let Err(e) = sqlx::query(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+             filename text PRIMARY KEY,
+             applied_at timestamptz NOT NULL DEFAULT now())",
+    )
+    .execute(pool)
+    .await
+    {
+        eprintln!("migrations: cannot ensure schema_migrations: {e}");
+        return;
+    }
+    let applied: Vec<(String,)> = match sqlx::query_as("SELECT filename FROM schema_migrations")
+        .fetch_all(pool)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("migrations: cannot list applied migrations: {e}");
+            return;
+        }
+    };
+    for file in files {
+        if applied.iter().any(|(f,)| *f == file) {
+            continue;
+        }
+        let path = std::path::Path::new(&dir).join(&file);
+        let sql = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("migrations: cannot read {file}: {e}; stopping");
+                return;
+            }
+        };
+        let result = async {
+            let mut tx = pool.begin().await?;
+            sqlx::raw_sql(&sql).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO schema_migrations (filename) VALUES ($1)")
+                .bind(&file)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await
+        }
+        .await;
+        match result {
+            Ok(()) => println!("migrations: applied {file}"),
+            Err(e) => {
+                eprintln!("migrations: {file} failed ({e}); stopping");
+                return;
+            }
+        }
+    }
 }
 
 /// Liveness probe: no database access required.
