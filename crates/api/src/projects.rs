@@ -43,6 +43,12 @@ struct ProjectDto {
     updated_at: DateTime<Utc>,
     /// Compiled PDFs the worker keeps for this project; 0 = unlimited.
     pdf_retention: i32,
+    /// Default TeX engine for builds.
+    engine: String,
+    /// Wall-clock limit per build, in seconds.
+    compile_timeout_secs: i32,
+    /// Queued/running builds allowed at once.
+    max_active_builds: i32,
 }
 
 type ProjectRow = (
@@ -53,6 +59,9 @@ type ProjectRow = (
     String,
     Option<String>,
     DateTime<Utc>,
+    i32,
+    String,
+    i32,
     i32,
 );
 
@@ -66,6 +75,9 @@ fn to_dto(r: ProjectRow) -> ProjectDto {
         owner_name: r.5,
         updated_at: r.6,
         pdf_retention: r.7,
+        engine: r.8,
+        compile_timeout_secs: r.9,
+        max_active_builds: r.10,
     }
 }
 
@@ -75,7 +87,10 @@ const PROJECT_SELECT: &str = "
            u.email, u.display_name,
            COALESCE((SELECT max(f.updated_at) FROM files f WHERE f.project_id = p.id), p.created_at),
            -- to_jsonb: still answers (default 20) before migration 005 is applied.
-           COALESCE((to_jsonb(p) ->> 'pdf_retention')::int, 20)
+           COALESCE((to_jsonb(p) ->> 'pdf_retention')::int, 20),
+           COALESCE(to_jsonb(p) ->> 'engine', 'xelatex'),
+           COALESCE((to_jsonb(p) ->> 'compile_timeout_secs')::int, 120),
+           COALESCE((to_jsonb(p) ->> 'max_active_builds')::int, 2)
     FROM projects p
     JOIN users u ON u.id = p.owner_id
     LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = $1";
@@ -162,12 +177,20 @@ struct UpdateProjectRequest {
     /// Compiled PDFs to keep; 0 = unlimited.
     #[serde(default)]
     pdf_retention: Option<i32>,
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    compile_timeout_secs: Option<i32>,
+    #[serde(default)]
+    max_active_builds: Option<i32>,
 }
 
 /// Largest finite retention accepted (0 means unlimited).
 const MAX_PDF_RETENTION: i32 = 1000;
 
-/// Owner-only project settings: rename and/or PDF retention.
+/// Owner-only project settings: name, PDF retention, engine, compile
+/// timeout and active-build limit. Everything is validated before anything
+/// is written.
 async fn rename_project(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -175,51 +198,89 @@ async fn rename_project(
     Json(body): Json<UpdateProjectRequest>,
 ) -> Result<Json<ProjectDto>, ApiError> {
     require_owner(&state, auth.user_id, id).await?;
-    if body.name.is_none() && body.pdf_retention.is_none() {
-        return Err(ApiError::bad_request(
-            "NOTHING_TO_UPDATE",
-            "send name and/or pdf_retention",
-        ));
-    }
     let name = body.name.as_deref().map(valid_name).transpose()?;
-    if let Some(keep) = body.pdf_retention {
-        if !(0..=MAX_PDF_RETENTION).contains(&keep) {
+    let in_range = |v: Option<i32>, lo: i32, hi: i32, code: &'static str, what: &str| {
+        match v {
+            Some(n) if !(lo..=hi).contains(&n) => Err(ApiError::bad_request(
+                code,
+                format!("{what} must be between {lo} and {hi}"),
+            )),
+            _ => Ok(()),
+        }
+    };
+    in_range(body.pdf_retention, 0, MAX_PDF_RETENTION, "INVALID_RETENTION", "pdf_retention (0 = unlimited)")?;
+    in_range(body.compile_timeout_secs, 10, 600, "INVALID_TIMEOUT", "compile_timeout_secs")?;
+    in_range(body.max_active_builds, 1, 5, "INVALID_LIMIT", "max_active_builds")?;
+    if let Some(engine) = body.engine.as_deref() {
+        if !crate::builds::ALLOWED_ENGINES.contains(&engine) {
             return Err(ApiError::bad_request(
-                "INVALID_RETENTION",
-                format!("pdf_retention must be 0 (unlimited) to {MAX_PDF_RETENTION}"),
+                "INVALID_ENGINE",
+                format!("engine must be one of {}", crate::builds::ALLOWED_ENGINES.join(", ")),
             ));
         }
     }
+
+    if name.is_none()
+        && body.pdf_retention.is_none()
+        && body.engine.is_none()
+        && body.compile_timeout_secs.is_none()
+        && body.max_active_builds.is_none()
+    {
+        return Err(ApiError::bad_request(
+            "NOTHING_TO_UPDATE",
+            "send at least one setting to change",
+        ));
+    }
+    // One statement per setting (each touches only its own column, so a
+    // rename keeps working before migrations 005/006), all in one transaction.
+    let pending = |e: sqlx::Error| {
+        // 42703 undefined_column: migrations 005/006 not applied yet.
+        if e.as_database_error()
+            .and_then(|d| d.code())
+            .is_some_and(|c| c == "42703")
+        {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MIGRATION_PENDING",
+                "these settings need database migrations 005/006",
+            )
+        } else {
+            ApiError::internal(e)
+        }
+    };
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     if let Some(name) = name {
         sqlx::query("UPDATE projects SET name = $2 WHERE id = $1")
             .bind(id)
             .bind(name)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
-            .map_err(ApiError::internal)?;
+            .map_err(pending)?;
     }
-    if let Some(keep) = body.pdf_retention {
-        sqlx::query("UPDATE projects SET pdf_retention = $2 WHERE id = $1")
+    if let Some(engine) = body.engine.as_deref() {
+        sqlx::query("UPDATE projects SET engine = $2 WHERE id = $1")
             .bind(id)
-            .bind(keep)
-            .execute(&state.pool)
+            .bind(engine)
+            .execute(&mut *tx)
             .await
-            .map_err(|e| {
-                // 42703 undefined_column: migration 005 not applied yet.
-                if e.as_database_error()
-                    .and_then(|d| d.code())
-                    .is_some_and(|c| c == "42703")
-                {
-                    ApiError::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "MIGRATION_PENDING",
-                        "PDF retention is not available until migration 005 is applied",
-                    )
-                } else {
-                    ApiError::internal(e)
-                }
-            })?;
+            .map_err(pending)?;
     }
+    for (column, value) in [
+        ("pdf_retention", body.pdf_retention),
+        ("compile_timeout_secs", body.compile_timeout_secs),
+        ("max_active_builds", body.max_active_builds),
+    ] {
+        if let Some(v) = value {
+            // `column` comes from the fixed list above, never from input.
+            sqlx::query(&format!("UPDATE projects SET {column} = $2 WHERE id = $1"))
+                .bind(id)
+                .bind(v)
+                .execute(&mut *tx)
+                .await
+                .map_err(pending)?;
+        }
+    }
+    tx.commit().await.map_err(ApiError::internal)?;
     Ok(Json(fetch(&state, auth.user_id, id).await?))
 }
 

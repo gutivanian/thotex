@@ -15,6 +15,7 @@ import type {
 	Member,
 	Project,
 	ProjectFile,
+	ProjectSettings,
 	ShareLink
 } from './types';
 
@@ -149,11 +150,11 @@ export async function renameProject(id: string, name: string): Promise<Project> 
 	});
 }
 
-/** Owner-only: how many compiled PDFs to keep (0 = unlimited). */
-export async function setPdfRetention(id: string, pdf_retention: number): Promise<Project> {
+/** Owner-only compile settings (retention 0 = keep every PDF). */
+export async function updateProjectSettings(id: string, patch: Partial<ProjectSettings>): Promise<Project> {
 	return request<Project>(`/api/v1/projects/${encodeURIComponent(id)}`, {
 		method: 'PATCH',
-		body: { pdf_retention }
+		body: patch
 	});
 }
 

@@ -3,6 +3,7 @@
 	import Modal from './Modal.svelte';
 	import Icon, { type IconName } from './Icon.svelte';
 	import { prefs, savePrefs, setTheme, type ThemeChoice } from '$lib/prefs.svelte';
+	import type { ProjectSettings, TexEngine } from '$lib/types';
 
 	interface Props {
 		open: boolean;
@@ -10,25 +11,41 @@
 		rootFile: string;
 		texFiles: string[];
 		onRootFile: (p: string) => void;
-		/** Compiled PDFs kept for the project (0 = unlimited); null while unknown. */
-		pdfRetention?: number | null;
-		/** Owner only; omit to show the value read-only. */
-		onPdfRetention?: (n: number) => void;
+		/** Project compile settings; null while unknown. */
+		settings?: ProjectSettings | null;
+		/** Owner only; omit to show the values read-only. */
+		onSettings?: (patch: Partial<ProjectSettings>) => void;
 	}
 
-	let { open, onClose, rootFile, texFiles, onRootFile, pdfRetention = null, onPdfRetention }: Props = $props();
+	let { open, onClose, rootFile, texFiles, onRootFile, settings = null, onSettings }: Props = $props();
 
-	let retentionInput = $state<number | string>('');
-	$effect(() => {
-		retentionInput = pdfRetention === null ? '' : String(pdfRetention);
-	});
-	function commitRetention() {
-		const n = Number(retentionInput);
-		if (!onPdfRetention || !Number.isInteger(n) || n < 0 || n > 1000) {
-			retentionInput = pdfRetention === null ? '' : String(pdfRetention);
+	const ENGINES: { id: TexEngine; label: string }[] = [
+		{ id: 'xelatex', label: 'XeLaTeX' },
+		{ id: 'pdflatex', label: 'pdfLaTeX' },
+		{ id: 'lualatex', label: 'LuaLaTeX' }
+	];
+	type NumKey = 'pdf_retention' | 'compile_timeout_secs' | 'max_active_builds';
+	const LIMITS: Record<NumKey, [number, number]> = {
+		pdf_retention: [0, 1000],
+		compile_timeout_secs: [10, 600],
+		max_active_builds: [1, 5]
+	};
+	const NUM_FIELDS: { key: NumKey; id: string; label: string; desc: string }[] = [
+		{ key: 'compile_timeout_secs', id: 'compile-timeout', label: 'Compile timeout', desc: 'Seconds, 10–600' },
+		{ key: 'max_active_builds', id: 'max-active', label: 'Queued compiles', desc: 'At once, 1–5' },
+		{ key: 'pdf_retention', id: 'pdf-retention', label: 'Keep compiled PDFs', desc: 'Most recent; 0 = all' }
+	];
+
+	/** Commit a number field; out-of-range or non-integer input snaps back. */
+	function commitNumber(key: NumKey, e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const n = Number(input.value);
+		const [lo, hi] = LIMITS[key];
+		if (!settings || !onSettings || !Number.isInteger(n) || n < lo || n > hi) {
+			input.value = settings ? String(settings[key]) : '';
 			return;
 		}
-		if (n !== pdfRetention) onPdfRetention(n);
+		if (n !== settings[key]) onSettings({ [key]: n });
 	}
 
 	let section = $state<'editor' | 'compiler' | 'appearance'>('editor');
@@ -112,29 +129,40 @@
 				</div>
 				<div class="setting">
 					<div class="text">
-						<span class="st">Compiler</span>
-						<span class="sd">This server compiles with XeLaTeX (Unicode and system fonts via fontspec)</span>
+						<label class="st" for="engine">Compiler</label>
+						<span class="sd">TeX engine for this project</span>
 					</div>
-					<span class="static mono">XeLaTeX</span>
-				</div>
-				<div class="setting">
-					<div class="text">
-						<label class="st" for="pdf-retention">Keep compiled PDFs</label>
-						<span class="sd">Most recent PDFs kept; 0 = all</span>
-					</div>
-					<input
-						id="pdf-retention"
+					<select
+						id="engine"
 						class="field narrow"
-						type="number"
-						min="0"
-						max="1000"
-						step="1"
-						disabled={!onPdfRetention}
-						bind:value={retentionInput}
-						onchange={commitRetention}
-						onkeydown={(e) => e.key === 'Enter' && commitRetention()}
-					/>
+						disabled={!onSettings || !settings}
+						value={settings?.engine ?? 'xelatex'}
+						onchange={(e) => onSettings?.({ engine: (e.currentTarget as HTMLSelectElement).value as TexEngine })}
+					>
+						{#each ENGINES as en (en.id)}
+							<option value={en.id}>{en.label}</option>
+						{/each}
+					</select>
 				</div>
+				{#each NUM_FIELDS as f (f.key)}
+					<div class="setting">
+						<div class="text">
+							<label class="st" for={f.id}>{f.label}</label>
+							<span class="sd">{f.desc}</span>
+						</div>
+						<input
+							id={f.id}
+							class="field narrow"
+							type="number"
+							step="1"
+							min={LIMITS[f.key][0]}
+							max={LIMITS[f.key][1]}
+							disabled={!onSettings || !settings}
+							value={settings ? settings[f.key] : ''}
+							onchange={(e) => commitNumber(f.key, e)}
+						/>
+					</div>
+				{/each}
 				<div class="setting">
 					<div class="text">
 						<span class="st">Auto compile</span>

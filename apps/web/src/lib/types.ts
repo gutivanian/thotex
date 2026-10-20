@@ -29,6 +29,19 @@ export interface Project {
 	owner_name?: string | null;
 	/** Compiled PDFs kept for this project; 0 = unlimited. */
 	pdf_retention?: number;
+	engine?: TexEngine;
+	compile_timeout_secs?: number;
+	max_active_builds?: number;
+}
+
+export type TexEngine = 'xelatex' | 'pdflatex' | 'lualatex';
+
+/** Owner-editable compile settings of a project. */
+export interface ProjectSettings {
+	pdf_retention: number;
+	engine: TexEngine;
+	compile_timeout_secs: number;
+	max_active_builds: number;
 }
 
 export interface ProjectFile {

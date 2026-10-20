@@ -18,9 +18,8 @@ use uuid::Uuid;
 use crate::{access::require_read, auth::AuthUser, error::ApiError, AppState};
 
 /// Only engine the Phase 1 worker implements.
-const ALLOWED_ENGINE: &str = "xelatex";
-/// Max builds in a non-terminal state per project.
-const MAX_ACTIVE_BUILDS: i64 = 2;
+/// Engines the worker can run (`projects.engine` holds the project default).
+pub const ALLOWED_ENGINES: [&str; 3] = ["xelatex", "pdflatex", "lualatex"];
 
 /// Filesystem root under which the worker stores validated artifacts
 /// (`THOTEX_ARTIFACTS_DIR`, defaulting to the dev-VM path). Served only after
@@ -128,11 +127,21 @@ async fn create_build(
     // Any member may compile (viewers too, as in Overleaf).
     require_read(&state, auth.user_id, project_id).await?;
 
-    let engine = body.engine.as_deref().unwrap_or(ALLOWED_ENGINE);
-    if engine != ALLOWED_ENGINE {
+    // Project defaults; to_jsonb keeps this working before migration 006.
+    let (project_engine, max_active): (String, i32) = sqlx::query_as(
+        "SELECT COALESCE(to_jsonb(p) ->> 'engine', 'xelatex'),
+                COALESCE((to_jsonb(p) ->> 'max_active_builds')::int, 2)
+         FROM projects p WHERE p.id = $1",
+    )
+    .bind(project_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let engine = body.engine.as_deref().unwrap_or(&project_engine);
+    if !ALLOWED_ENGINES.contains(&engine) {
         return Err(ApiError::bad_request(
             "INVALID_ENGINE",
-            format!("engine must be exactly {ALLOWED_ENGINE}"),
+            format!("engine must be one of {}", ALLOWED_ENGINES.join(", ")),
         ));
     }
 
@@ -141,7 +150,7 @@ async fn create_build(
         .map_err(|e| ApiError::bad_request("INVALID_PATH", format!("invalid root_file: {e}")))?;
 
     // Atomic insert guarded by the active-build limit: the INSERT only fires
-    // when fewer than MAX_ACTIVE_BUILDS non-terminal builds exist.
+    // when fewer than the project's max_active_builds are non-terminal.
     let row: Option<(Uuid, String)> = sqlx::query_as(
         "WITH active AS (
              SELECT COUNT(*) AS n FROM builds
@@ -155,7 +164,7 @@ async fn create_build(
     .bind(project_id)
     .bind(engine)
     .bind(&root_file)
-    .bind(MAX_ACTIVE_BUILDS)
+    .bind(i64::from(max_active))
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -168,7 +177,7 @@ async fn create_build(
         None => Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "TOO_MANY_BUILDS",
-            format!("at most {MAX_ACTIVE_BUILDS} active builds per project"),
+            format!("at most {max_active} active builds for this project"),
         )),
     }
 }

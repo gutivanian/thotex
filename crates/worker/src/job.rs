@@ -17,8 +17,12 @@ use uuid::Uuid;
 
 use crate::WorkerConfig;
 
-/// Hard wall-clock limit for one compilation.
-const BUILD_TIMEOUT_SECS: u64 = 120;
+/// Wall-clock limit for one compilation when the project sets none
+/// (`projects.compile_timeout_secs`, clamped to 10..=600).
+const DEFAULT_TIMEOUT_SECS: i32 = 120;
+
+/// Engines the worker runs; the binary sits next to xelatex.
+const ENGINES: [&str; 3] = ["xelatex", "pdflatex", "lualatex"];
 /// How often the supervisor checks for CANCEL_REQUESTED while compiling.
 const CANCEL_POLL_MS: u64 = 500;
 /// Per-stream stdout/stderr capture cap (the tail is kept).
@@ -44,16 +48,32 @@ enum Outcome {
 /// Run one claimed job to a terminal state. Always cleans the job's scratch
 /// directory; artifacts are copied out before cleanup.
 pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> Result<(), String> {
-    if job.engine != "xelatex" {
+    if !ENGINES.contains(&job.engine.as_str()) {
         return finish_failed(
             pool,
             job.id,
             "UNSUPPORTED_ENGINE",
-            "worker only implements the xelatex engine".to_string(),
+            format!("the worker runs only {}", ENGINES.join(", ")),
             String::new(),
         )
         .await;
     }
+    let engine_bin = Path::new(&config.xelatex)
+        .with_file_name(&job.engine)
+        .to_string_lossy()
+        .into_owned();
+    // to_jsonb: works before migration 006 adds the column.
+    let timeout_secs: i32 = sqlx::query_as::<_, (i32,)>(
+        "SELECT COALESCE((to_jsonb(p) ->> 'compile_timeout_secs')::int, $2) FROM projects p WHERE p.id = $1",
+    )
+    .bind(job.project_id)
+    .bind(DEFAULT_TIMEOUT_SECS)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .map_or(DEFAULT_TIMEOUT_SECS, |(t,)| t)
+    .clamp(10, 600);
 
     let job_dir = PathBuf::from(&config.work_root).join(job.id.to_string());
     let src_dir = job_dir.join("src");
@@ -165,7 +185,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     // Like latexmk, rerun (up to MAX_PASSES, within one overall time budget)
     // while TeX reports that cross-references or labels are not settled yet.
     // The .aux file persists in the output directory between passes.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(BUILD_TIMEOUT_SECS);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs as u64);
     let stem = Path::new(&job.root_file)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -175,7 +195,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     let mut bib_ran = false;
     let mut bib_log = String::new();
     let (outcome, stdout, stderr) = loop {
-        let mut child = spawn_compiler(config, &job, &src_dir, &out_dir, &job_dir, drop_privs)
+        let mut child = spawn_compiler(config, &engine_bin, &job, &src_dir, &out_dir, &job_dir, drop_privs)
             .map_err(|e| format!("spawn compiler: {e}"))?;
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
@@ -249,7 +269,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         Outcome::TimedOut => {
             let log = append_note(
                 log,
-                &format!("thotex-worker: build timed out after {BUILD_TIMEOUT_SECS}s; process group killed"),
+                &format!("thotex-worker: build timed out after {timeout_secs}s; process group killed"),
             );
             finish_terminal(pool, job.id, "TIMED_OUT", None, log).await
         }
@@ -263,7 +283,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
                     pool,
                     job.id,
                     code,
-                    format!("xelatex exited with status {status}"),
+                    format!("{} exited with status {status}", job.engine),
                     log,
                 )
                 .await
@@ -330,7 +350,7 @@ async fn validate_success(
             pool,
             job.id,
             "INVALID_ARTIFACT",
-            "xelatex exited 0 but no valid PDF was produced".to_string(),
+            format!("{} exited 0 but no valid PDF was produced", job.engine),
             log,
         )
         .await;
@@ -386,6 +406,7 @@ async fn validate_success(
 /// setpriv as the unprivileged user; either way argv is explicit (no shell).
 fn spawn_compiler(
     config: &WorkerConfig,
+    engine_bin: &str,
     job: &ClaimedJob,
     src_dir: &Path,
     out_dir: &Path,
@@ -400,7 +421,7 @@ fn spawn_compiler(
     ];
     spawn_tool(
         config,
-        &config.xelatex,
+        engine_bin,
         &args,
         src_dir,
         job_dir,

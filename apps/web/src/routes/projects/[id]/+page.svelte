@@ -33,7 +33,7 @@
 		postChat,
 		restoreVersion,
 		labelVersion,
-		setPdfRetention,
+		updateProjectSettings,
 		logout as apiLogout
 	} from '$lib/api';
 	import {
@@ -43,8 +43,10 @@
 		type Comment,
 		type FileVersion,
 		type Me,
+		type Project,
 		type ProjectFile,
 		type ProjectRole,
+		type ProjectSettings,
 		type SessionHistoryEntry
 	} from '$lib/types';
 	import { locateQuote } from '$lib/latex/anchors';
@@ -248,15 +250,24 @@
 	let showWordCount = $state(false);
 	let confirmDelete = $state<string | null>(null);
 	let folderDialog = $state<string | null>(null);
-	let pdfRetention = $state<number | null>(null);
+	let projectSettings = $state<ProjectSettings | null>(null);
+	const ENGINE_LABEL: Record<string, string> = { xelatex: 'XeLaTeX', pdflatex: 'pdfLaTeX', lualatex: 'LuaLaTeX' };
 
-	async function changePdfRetention(n: number) {
+	function settingsOf(p: Project): ProjectSettings {
+		return {
+			pdf_retention: p.pdf_retention ?? 20,
+			engine: p.engine ?? 'xelatex',
+			compile_timeout_secs: p.compile_timeout_secs ?? 120,
+			max_active_builds: p.max_active_builds ?? 2
+		};
+	}
+
+	async function changeProjectSettings(patch: Partial<ProjectSettings>) {
 		try {
-			const p = await setPdfRetention(projectId, n);
-			pdfRetention = p.pdf_retention ?? n;
-			toast(n === 0 ? 'Keeping all compiled PDFs' : `Keeping the ${n} most recent PDFs`, 'success');
+			projectSettings = settingsOf(await updateProjectSettings(projectId, patch));
+			toast('Settings saved', 'success');
 		} catch (e) {
-			fail('Could not change PDF retention', e);
+			fail('Could not save settings', e);
 		}
 	}
 	let uploadInput = $state<HTMLInputElement | null>(null);
@@ -390,7 +401,7 @@
 			if (projResult.ok) {
 				projectName = projResult.p.name;
 				myRole = projResult.p.role ?? 'owner';
-				pdfRetention = projResult.p.pdf_retention ?? null;
+				projectSettings = settingsOf(projResult.p);
 			} else {
 				if (sessionExpired(projResult.e)) return;
 				const all = await listProjects();
@@ -803,7 +814,7 @@
 		buildBusy = true;
 		pollFailures = 0;
 		try {
-			const res = await createBuild(projectId, rf, 'xelatex');
+			const res = await createBuild(projectId, rf, projectSettings?.engine ?? 'xelatex');
 			currentBuildId = res.build_id;
 			const rec = await getBuild(res.build_id);
 			if (res.build_id !== currentBuildId) return; // superseded by a newer compile
@@ -1717,7 +1728,7 @@
 						{/if}
 						<span class="grow"></span>
 						{#if collabOn}<span class="live-ind"><span class="pulse"></span>Live</span>{/if}
-						<span>XeLaTeX</span>
+						<span>{ENGINE_LABEL[projectSettings?.engine ?? 'xelatex']}</span>
 					</footer>
 				</section>
 			{/if}
@@ -1915,8 +1926,8 @@
 	{rootFile}
 	{texFiles}
 	onRootFile={setRoot}
-	{pdfRetention}
-	onPdfRetention={myRole === 'owner' ? (n) => void changePdfRetention(n) : undefined}
+	settings={projectSettings}
+	onSettings={myRole === 'owner' ? (patch) => void changeProjectSettings(patch) : undefined}
 />
 <ShortcutsModal open={showShortcuts} onClose={() => (showShortcuts = false)} />
 
