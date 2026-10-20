@@ -183,16 +183,23 @@ impl WorkerConfig {
             return;
         }
         let tree = sandbox::tex_tree_for(&self.xelatex);
-        let sb = match sandbox::Sandbox::locate(tree.as_deref()) {
+        let mut sb = match sandbox::Sandbox::locate(tree.as_deref()) {
             Ok(sb) => sb,
             Err(e) => {
                 self.sandbox_note = format!("none ({e})");
                 return;
             }
         };
-        if let Err(e) = self.probe(&sb, &self.xelatex, "XeTeX") {
-            self.sandbox_note = format!("none (bwrap probe failed: {e})");
-            return;
+        // Full isolation first; if the host refuses a private network
+        // namespace, keep the filesystem isolation and share the network.
+        let mut net_note = "";
+        if let Err(full) = self.probe(&sb, &self.xelatex, "XeTeX") {
+            sb.share_net = true;
+            if let Err(e) = self.probe(&sb, &self.xelatex, "XeTeX") {
+                self.sandbox_note = format!("none (bwrap probe failed: {full}; with shared network: {e})");
+                return;
+            }
+            net_note = ", network not isolated";
         }
         let biber = Path::new(&self.xelatex).with_file_name("biber");
         self.sandbox_biber = biber.exists()
@@ -200,7 +207,7 @@ impl WorkerConfig {
                 .probe(&sb, &biber.to_string_lossy(), "biber")
                 .is_ok();
         self.sandbox_note = format!(
-            "bwrap {}{}",
+            "bwrap {}{net_note}{}",
             sb.bwrap_path().display(),
             if self.sandbox_biber { "" } else { " (biber unsandboxed)" }
         );

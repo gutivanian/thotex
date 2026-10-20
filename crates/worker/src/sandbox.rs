@@ -4,7 +4,8 @@
 //! (`/usr`, `/bin`, `/lib*`, font and TeX config), the TeX Live tree
 //! (read-only), a private `/tmp`, and its own job directory (read-write).
 //! Host files, the application tree, other jobs and stored artifacts are not
-//! visible; every namespace is unshared, so there is no network either.
+//! visible; every namespace is unshared (the network one too, unless the host
+//! refuses it — see `share_net`).
 //! `/proc` is not mounted (the dev VM does not allow it, and TeX does not need it).
 
 use std::ffi::OsString;
@@ -15,6 +16,9 @@ pub struct Sandbox {
     bwrap: PathBuf,
     /// Read-only paths made visible inside the sandbox (besides the job dir).
     ro_paths: Vec<PathBuf>,
+    /// Keep the host network namespace: some hosts refuse to configure the
+    /// loopback device of a new one (RTM_NEWADDR: Operation not permitted).
+    pub share_net: bool,
 }
 
 impl Sandbox {
@@ -50,7 +54,11 @@ impl Sandbox {
         if let Some(tree) = tex_tree {
             ro_paths.push(tree.to_path_buf());
         }
-        Ok(Self { bwrap, ro_paths })
+        Ok(Self {
+            bwrap,
+            ro_paths,
+            share_net: false,
+        })
     }
 
     pub fn bwrap_path(&self) -> &Path {
@@ -62,6 +70,9 @@ impl Sandbox {
         let mut a: Vec<OsString> = vec![self.bwrap.clone().into_os_string()];
         for opt in ["--unshare-all", "--die-with-parent", "--new-session"] {
             a.push(opt.into());
+        }
+        if self.share_net {
+            a.push("--share-net".into());
         }
         for p in &self.ro_paths {
             match std::fs::read_link(p) {
