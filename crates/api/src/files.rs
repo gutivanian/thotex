@@ -197,6 +197,48 @@ async fn write_file(
     .map_err(ApiError::internal)
 }
 
+/// A file and a folder can never share a path: refuse `path` when one of its
+/// parent folders is an existing file, or when files already live under
+/// `path/`. `exclude` is ignored (the file being renamed).
+async fn check_path_free(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    path: &str,
+    exclude: Option<&str>,
+) -> Result<(), ApiError> {
+    let mut parents: Vec<String> = Vec::new();
+    let mut prefix = String::new();
+    let segments: Vec<&str> = path.split('/').collect();
+    for seg in &segments[..segments.len().saturating_sub(1)] {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(seg);
+        parents.push(prefix.clone());
+    }
+    let clash: Option<(String,)> = sqlx::query_as(
+        "SELECT path FROM files
+         WHERE project_id = $1
+           AND (path = ANY($2) OR starts_with(path, $3))
+           AND ($4::text IS NULL OR path <> $4)
+         LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(&parents)
+    .bind(format!("{path}/"))
+    .bind(exclude)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ApiError::internal)?;
+    match clash {
+        Some((other,)) => Err(ApiError::bad_request(
+            "PATH_CONFLICT",
+            format!("{path} conflicts with {other}: a file and a folder cannot share a name"),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn too_many_files() -> ApiError {
     ApiError::bad_request(
         "TOO_MANY_FILES",
@@ -222,24 +264,41 @@ async fn upsert_file(
 
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     set_actor(&mut tx, auth.user_id).await?;
+    let current: Option<(DateTime<Utc>, bool)> = sqlx::query_as(
+        "SELECT updated_at, content_bytes IS NOT NULL FROM files
+         WHERE project_id = $1 AND path = $2 FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(&path)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    if let Some((_, true)) = current {
+        return Err(ApiError::conflict(
+            "BINARY_FILE",
+            "a binary file already uses this path; delete or rename it first",
+        ));
+    }
     if let Some(base) = body.base_updated_at {
-        let current: Option<(DateTime<Utc>,)> = sqlx::query_as(
-            "SELECT updated_at FROM files WHERE project_id = $1 AND path = $2 FOR UPDATE",
-        )
-        .bind(project_id)
-        .bind(&path)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-        // Timestamps round-trip through JSON at microsecond precision.
-        if let Some((now,)) = current {
-            if (now - base).num_microseconds().unwrap_or(i64::MAX) > 1 {
+        match current {
+            // Timestamps round-trip through JSON at microsecond precision.
+            Some((now, _)) if (now - base).num_microseconds().unwrap_or(i64::MAX) > 1 => {
                 return Err(ApiError::conflict(
                     "STALE_WRITE",
                     "this file was changed by someone else since you opened it",
                 ));
             }
+            Some(_) => {}
+            None => {
+                return Err(ApiError::conflict(
+                    "STALE_WRITE",
+                    "this file was deleted by someone else since you opened it",
+                ));
+            }
         }
+    }
+    if current.is_none() {
+        check_path_free(&mut tx, project_id, &path, None).await?;
     }
     let row = write_file(&mut tx, project_id, &path, &body.content, None, None).await?;
     tx.commit().await.map_err(ApiError::internal)?;
@@ -264,12 +323,15 @@ async fn delete_file(
 
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     set_actor(&mut tx, auth.user_id).await?;
-    sqlx::query("DELETE FROM files WHERE project_id = $1 AND path = $2")
+    let deleted = sqlx::query("DELETE FROM files WHERE project_id = $1 AND path = $2")
         .bind(project_id)
         .bind(&path)
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
+    if deleted.rows_affected() == 0 {
+        return Err(ApiError::not_found("file"));
+    }
     tx.commit().await.map_err(ApiError::internal)?;
 
     Ok(Json(json!({ "data": { "path": path, "deleted": true } })))
@@ -297,6 +359,7 @@ async fn rename_file(
 
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     set_actor(&mut tx, auth.user_id).await?;
+    check_path_free(&mut tx, project_id, &to, Some(from.as_str())).await?;
     let moved = sqlx::query(
         "UPDATE files SET path = $3, updated_at = now() WHERE project_id = $1 AND path = $2",
     )
@@ -399,6 +462,7 @@ async fn upload_raw(
 
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
     set_actor(&mut tx, auth.user_id).await?;
+    check_path_free(&mut tx, project_id, &path, None).await?;
     let row = write_file(
         &mut tx,
         project_id,

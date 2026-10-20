@@ -199,12 +199,21 @@ async fn remove_member(
             "only the project owner can remove members",
         ));
     }
-    sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2")
+    if role == Role::Owner && user_id == auth.user_id {
+        return Err(ApiError::bad_request(
+            "OWNER_CANNOT_LEAVE",
+            "the owner cannot leave their own project; delete it instead",
+        ));
+    }
+    let removed = sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2")
         .bind(project_id)
         .bind(user_id)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    if removed.rows_affected() == 0 {
+        return Err(ApiError::not_found("member"));
+    }
     Ok(Json(
         json!({ "data": { "user_id": user_id, "removed": true } }),
     ))

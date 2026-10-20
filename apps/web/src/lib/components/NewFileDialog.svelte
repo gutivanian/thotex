@@ -13,9 +13,11 @@
 		initial?: string;
 		/** Paths that already exist (to warn before overwriting). */
 		existing?: string[];
+		/** Field label. */
+		label?: string;
 	}
 
-	let { open, onCreate, onClose, title = 'New file', confirmLabel = 'Create', initial = '', existing = [] }: Props = $props();
+	let { open, onCreate, onClose, title = 'New file', confirmLabel = 'Create', initial = '', existing = [], label = 'File path' }: Props = $props();
 
 	let value = $state('');
 	let error = $state<string | null>(null);
@@ -58,7 +60,7 @@
 			submit();
 		}}
 	>
-		<label for="path-input">File path</label>
+		<label for="path-input">{label}</label>
 		<input id="path-input" class="field mono" bind:this={input} bind:value placeholder="chapters/intro.tex" autocomplete="off" spellcheck="false" />
 		<p class="help">Relative to the project root. Folders are created automatically.</p>
 		{#if error}

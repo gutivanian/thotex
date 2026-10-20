@@ -79,9 +79,13 @@ async fn main() {
     loop {
         match claim_job(&pool).await {
             Ok(Some(job)) => {
-                println!("thotex-worker: claimed build {}", job.id);
+                let build_id = job.id;
+                println!("thotex-worker: claimed build {build_id}");
                 if let Err(e) = job::run_job(&pool, &config, job).await {
                     eprintln!("thotex-worker: job error: {e}");
+                    // Never leave a build in PREPARING/RUNNING after an
+                    // internal error: it would block the project's queue.
+                    job::fail_after_error(&pool, &config, build_id, &e).await;
                 }
             }
             Ok(None) => tokio::time::sleep(Duration::from_secs(1)).await,

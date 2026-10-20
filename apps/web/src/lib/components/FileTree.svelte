@@ -19,6 +19,8 @@
 		onDuplicate: (path: string) => void;
 		onSetRoot: (path: string) => void;
 		onUpload: () => void;
+		onRenameFolder?: (dir: string) => void;
+		onDeleteFolder?: (dir: string) => void;
 		onCollapse?: () => void;
 		/** View-only access: hide every action that changes files. */
 		readOnly?: boolean;
@@ -36,6 +38,8 @@
 		onDuplicate,
 		onSetRoot,
 		onUpload,
+		onRenameFolder,
+		onDeleteFolder,
 		onCollapse,
 		readOnly = false
 	}: Props = $props();
@@ -100,6 +104,14 @@
 		return 'file';
 	}
 
+	function folderMenu(dir: string): MenuItem[] {
+		return [
+			{ label: 'New file', icon: 'file-plus', onSelect: () => onNewFile(dir) },
+			...(onRenameFolder ? [{ label: 'Rename folder', icon: 'edit' as const, onSelect: () => onRenameFolder(dir) }] : []),
+			...(onDeleteFolder ? [{ kind: 'separator' as const }, { label: 'Delete folder', icon: 'trash' as const, onSelect: () => onDeleteFolder(dir) }] : [])
+		];
+	}
+
 	function fileMenu(path: string): MenuItem[] {
 		const isTex = path.endsWith('.tex');
 		return [
@@ -149,9 +161,16 @@
 								<Icon name={collapsed.has(row.path) ? 'folder' : 'folder-open'} size={15} class="ficon dir-icon" />
 								<span class="name">{row.name}</span>
 							</button>
-							<button class="icon-btn row-act" hidden={readOnly} title={`New file in ${row.path}`} aria-label={`New file in ${row.path}`} onclick={() => onNewFile(row.path)}>
-								<Icon name="plus" size={14} />
-							</button>
+							{#if !readOnly}
+								<button class="icon-btn row-act" title={`New file in ${row.path}`} aria-label={`New file in ${row.path}`} onclick={() => onNewFile(row.path)}>
+									<Icon name="plus" size={14} />
+								</button>
+								<div class="row-act">
+									<Menu items={folderMenu(row.path)} label={`Actions for folder ${row.path}`} align="end" triggerClass="icon-btn">
+										{#snippet trigger()}<Icon name="more" size={15} />{/snippet}
+									</Menu>
+								</div>
+							{/if}
 						</div>
 					{:else}
 						<div class="row file" class:active={row.path === activePath}>
@@ -168,11 +187,13 @@
 								{#if row.path === rootFile}<span class="main-badge" title="Main document">main</span>{/if}
 								{#if row.path === dirtyPath}<span class="dirty" title="Unsaved changes" aria-label="Unsaved changes"></span>{/if}
 							</button>
-							<div class="row-act" hidden={readOnly}>
+							{#if !readOnly}
+							<div class="row-act">
 								<Menu items={fileMenu(row.path)} label={`Actions for ${row.path}`} align="end" triggerClass="icon-btn">
 									{#snippet trigger()}<Icon name="more" size={15} />{/snippet}
 								</Menu>
 							</div>
+							{/if}
 						</div>
 					{/if}
 				</li>

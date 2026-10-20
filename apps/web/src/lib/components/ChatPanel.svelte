@@ -30,12 +30,27 @@
 		stick = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
 	}
 
+	/** Messages waiting to be sent, in order; typing continues meanwhile. */
+	let queue: string[] = [];
+
 	async function send() {
 		const body = draft.trim();
-		if (!body || sending) return;
-		sending = true;
+		if (!body) return;
+		draft = '';
 		stick = true;
-		if (await onSend(body)) draft = '';
+		queue.push(body);
+		if (sending) return;
+		sending = true;
+		while (queue.length > 0) {
+			const next = queue[0];
+			if (!(await onSend(next))) {
+				// Put unsent text back without clobbering what is being typed.
+				draft = [...queue, draft].filter((x) => x.trim()).join('\n');
+				queue = [];
+				break;
+			}
+			queue.shift();
+		}
 		sending = false;
 	}
 
@@ -100,7 +115,7 @@
 				}
 			}}
 		></textarea>
-		<button class="btn primary" type="submit" disabled={!draft.trim() || sending} aria-label="Send">Send</button>
+		<button class="btn primary" type="submit" disabled={!draft.trim()} aria-label="Send">Send</button>
 	</form>
 </div>
 

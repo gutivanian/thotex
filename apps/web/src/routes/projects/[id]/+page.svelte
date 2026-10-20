@@ -32,7 +32,8 @@
 		listChat,
 		postChat,
 		restoreVersion,
-		labelVersion
+		labelVersion,
+		logout as apiLogout
 	} from '$lib/api';
 	import {
 		TERMINAL_BUILD_STATUSES,
@@ -152,7 +153,12 @@
 		// The server drops the connection when our access changed (removed or
 		// role changed): pick up the new role before the reconnect lands.
 		session.provider.on('close', (e: { event?: { reason?: string } }) => {
-			if (collabSession === session && e?.event?.reason === 'access-changed') void refreshAccess();
+			if (collabSession !== session || e?.event?.reason !== 'access-changed') return;
+			// Rejoin with the new access (read-only or none) on a fresh document,
+			// so text typed meanwhile cannot linger unsynced.
+			void refreshAccess().then((ok) => {
+				if (ok && collabSession === session && activePath === path) enableCollab();
+			});
 		});
 		session.provider.on('authenticationFailed', (e: { reason?: string }) => {
 			if (collabSession !== session) return;
@@ -181,8 +187,8 @@
 		editorKey += 1;
 	}
 
-	/** Re-read our role after the server reported an access change. */
-	async function refreshAccess() {
+	/** Re-read our role after the server reported an access change. True while we still have access. */
+	async function refreshAccess(): Promise<boolean> {
 		try {
 			const proj = await getProject(projectId);
 			const role = proj.role ?? 'owner';
@@ -190,12 +196,14 @@
 				myRole = role;
 				toast(role === 'viewer' ? 'Your access changed to view only.' : `Your access changed to ${role}.`);
 			}
+			return true;
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404) {
 				teardownCollab();
 				toast('You no longer have access to this project.', 'error');
 				goto('/projects');
 			}
+			return false;
 		}
 	}
 
@@ -238,6 +246,7 @@
 	let showShortcuts = $state(false);
 	let showWordCount = $state(false);
 	let confirmDelete = $state<string | null>(null);
+	let folderDialog = $state<string | null>(null);
 	let uploadInput = $state<HTMLInputElement | null>(null);
 
 	// ---- builds ----
@@ -629,6 +638,65 @@
 		}
 	}
 
+	/** Rename (move) every file under `dir` to `target`, one by one. */
+	async function renameFolder(dir: string, target: string) {
+		const t = target.trim().replace(/\/+$/, '');
+		const err = validatePath(t);
+		if (err) {
+			toast(`Folder name: ${err}`, 'error');
+			return;
+		}
+		if (t === dir) return;
+		if (filePaths.some((p) => p === t || p.startsWith(`${t}/`))) {
+			toast(`${t} already exists.`, 'error');
+			return;
+		}
+		const inside = filePaths.filter((p) => p.startsWith(`${dir}/`));
+		try {
+			for (const src of inside) {
+				const dest = `${t}/${src.slice(dir.length + 1)}`;
+				if (buffers[src] && buffers[src].content !== buffers[src].saved) await saveFile(src);
+				await renameFile(projectId, src, dest);
+				if (buffers[src]) {
+					buffers[dest] = buffers[src];
+					delete buffers[src];
+				}
+				openTabs = openTabs.map((x) => (x === src ? dest : x));
+				if (activePath === src) {
+					if (collabOn) teardownCollab();
+					activePath = dest;
+					editorKey += 1;
+				}
+				if (rootFile === src) setRoot(dest);
+			}
+			toast(`Renamed folder to ${t}`, 'success');
+		} catch (e) {
+			fail('Folder rename failed', e);
+		} finally {
+			files = await listFiles(projectId).catch(() => files);
+		}
+	}
+
+	async function removeFolder(dir: string) {
+		const inside = filePaths.filter((p) => p.startsWith(`${dir}/`));
+		if (!confirm(`Delete folder ${dir} and its ${inside.length} file${inside.length === 1 ? '' : 's'}?`)) return;
+		try {
+			for (const p of inside) {
+				await deleteFile(projectId, p);
+				if (openTabs.includes(p)) {
+					const b = buffers[p];
+					if (b) b.saved = b.content;
+					closeTab(p);
+				}
+			}
+			toast(`Deleted ${dir}`, 'success');
+		} catch (e) {
+			fail('Folder delete failed', e);
+		} finally {
+			files = await listFiles(projectId).catch(() => files);
+		}
+	}
+
 	async function removeFile(path: string) {
 		confirmDelete = null;
 		try {
@@ -649,12 +717,18 @@
 		if (!list || list.length === 0) return;
 		let ok = 0;
 		const skipped: string[] = [];
+		const tooBig: string[] = [];
 		for (const f of Array.from(list)) {
 			const path = f.name;
 			if (validatePath(path)) {
 				skipped.push(f.name);
 				continue;
 			}
+			if (f.size > MAX_UPLOAD_BYTES) {
+				tooBig.push(f.name);
+				continue;
+			}
+			if (filePaths.includes(path) && !confirm(`Replace ${path}?`)) continue;
 			try {
 				// Text that round-trips cleanly goes through the text API (editable,
 				// diffable); everything else is stored as bytes. Known binary formats
@@ -674,6 +748,11 @@
 		files = await listFiles(projectId).catch(() => files);
 		if (ok) toast(`Uploaded ${ok} file${ok === 1 ? '' : 's'}`, 'success');
 		if (skipped.length) toast(`Skipped ${skipped.join(', ')} — invalid file name.`, 'error');
+		if (tooBig.length) toast(`Skipped ${tooBig.join(', ')} — larger than 10 MB.`, 'error');
+		for (const p of Array.from(list).map((f) => f.name)) {
+			// Re-read replaced text files that are open in a tab.
+			if (buffers[p] && !binaryPaths.has(p)) void reloadFile(p).then(() => activePath === p && (editorKey += 1));
+		}
 		if (uploadInput) uploadInput.value = '';
 	}
 
@@ -855,6 +934,9 @@
 		cursorCol = col;
 		if (editorView) heading = currentHeading(editorView);
 	}
+
+	/** Server limit for one uploaded file. */
+	const MAX_UPLOAD_BYTES = 10 * 1_048_576;
 
 	/** Formats never stored as editable text, whatever their bytes look like. */
 	const BINARY_EXT = /\.(pdf|png|jpe?g|gif|bmp|webp|tiff?|ico|zip|gz|tgz|7z|rar|ttf|otf|woff2?|eot|mp3|mp4|wav|ogg|webm|docx?|xlsx?|pptx?|odt)$/i;
@@ -1187,8 +1269,10 @@
 		}
 	}
 
-	function logout() {
+	async function logout() {
 		stopPolling();
+		teardownCollab();
+		await apiLogout();
 		clearSession();
 		goto('/login');
 	}
@@ -1254,7 +1338,7 @@
 		{ label: 'Split view', icon: 'layout', checked: prefs.layout === 'split', onSelect: () => setLayout('split') },
 		{ label: 'Editor only', icon: 'edit', checked: prefs.layout === 'editor', onSelect: () => setLayout('editor') },
 		{ label: 'PDF only', icon: 'file-text', checked: prefs.layout === 'pdf', onSelect: () => setLayout('pdf') },
-		{ label: 'Open PDF in new tab', icon: 'external', disabled: !pdfUrl, onSelect: () => pdfUrl && window.open(pdfUrl, '_blank', 'noopener') },
+		{ label: 'Open PDF in new tab', icon: 'external', disabled: !pdfUrl, onSelect: () => pdfUrl && window.open(pdfUrl, '_blank') },
 		{ kind: 'separator' },
 		{ label: 'Focus mode', icon: 'maximize', shortcut: 'Ctrl+Shift+M', checked: focusMode, onSelect: toggleFocusMode },
 		{ label: 'Show file tree', icon: 'panel-left', shortcut: 'Ctrl+Shift+E', checked: sideOpen, onSelect: () => (sideOpen = !sideOpen) }
@@ -1335,7 +1419,7 @@
 	const accountMenu: MenuItem[] = [
 		{ kind: 'heading', label: email ?? 'Signed in' },
 		{ label: 'All projects', icon: 'grid', onSelect: () => goto('/projects') },
-		{ label: 'Sign out', icon: 'logout', onSelect: logout }
+		{ label: 'Sign out', icon: 'logout', onSelect: () => void logout() }
 	];
 
 	const wordStats = $derived(showWordCount && active ? countWords(active.content) : null);
@@ -1470,6 +1554,8 @@
 										toast(`${p} is now the main document`, 'success');
 									}}
 									onUpload={() => uploadInput?.click()}
+									onRenameFolder={(d) => (folderDialog = d)}
+									onDeleteFolder={(d) => void removeFolder(d)}
 									onCollapse={() => (sideOpen = false)}
 								/>
 							{/if}
@@ -1538,11 +1624,11 @@
 
 			{#if showEditor}
 				<section class="editor-pane" aria-label="Editor">
-					<div class="tabs" role="tablist" aria-label="Open files">
+					<div class="tabs" role="toolbar" aria-label="Open files">
 						{#each openTabs as tabPath (tabPath)}
 							{@const b = buffers[tabPath]}
 							<div class="tab" class:active={tabPath === activePath} role="presentation">
-								<button role="tab" aria-selected={tabPath === activePath} class="tab-main" title={tabPath} onclick={() => void openFile(tabPath)}>
+								<button aria-current={tabPath === activePath ? 'true' : undefined} class="tab-main" title={tabPath} onclick={() => void openFile(tabPath)}>
 									<Icon name="file-text" size={13} />
 									<span>{tabPath.split('/').pop()}</span>
 								</button>
@@ -1751,6 +1837,20 @@
 	existing={filePaths}
 	onCreate={(p) => void onPathDialog(p)}
 	onClose={() => (pathDialog = null)}
+/>
+
+<NewFileDialog
+	open={folderDialog !== null}
+	title="Rename folder"
+	label="Folder path"
+	confirmLabel="Rename"
+	initial={folderDialog ?? ''}
+	onCreate={(p) => {
+		const d = folderDialog;
+		folderDialog = null;
+		if (d) void renameFolder(d, p);
+	}}
+	onClose={() => (folderDialog = null)}
 />
 
 <Modal open={confirmDelete !== null} title="Delete file" onClose={() => (confirmDelete = null)} width="400px">

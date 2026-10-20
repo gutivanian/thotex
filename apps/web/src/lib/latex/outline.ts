@@ -91,6 +91,8 @@ export function countWords(src: string): { words: number; headers: number; mathI
 		.replace(/\$\$[\s\S]*?\$\$/g, ' ');
 	const mathInline = (body.match(/\$[^$]+\$|\\\([\s\S]*?\\\)/g) ?? []).length;
 	body = body
+		// Heading titles are counted as headers, not as words in the text.
+		.replace(/\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?(?:\[[^\]]*\])?\{[^}]*\}/g, ' ')
 		.replace(/\$[^$]+\$|\\\([\s\S]*?\\\)/g, ' ')
 		.replace(/\\(?:begin|end|label|ref|cite\w*|includegraphics|input|include|usepackage)\*?(?:\[[^\]]*\])?\{[^}]*\}/g, ' ')
 		.replace(/\\[a-zA-Z]+\*?/g, ' ')

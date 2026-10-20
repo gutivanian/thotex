@@ -11,7 +11,6 @@ mod access;
 mod auth;
 mod builds;
 mod chat;
-mod collab;
 mod comments;
 mod error;
 mod files;
@@ -21,14 +20,16 @@ mod sharing;
 mod ws_proxy;
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use axum::{
     extract::State,
     http::{
-        header::{AUTHORIZATION, CONTENT_TYPE},
+        header::{self, HeaderValue, AUTHORIZATION, CONTENT_TYPE},
         Method, StatusCode,
     },
-    response::Json,
+    response::{IntoResponse, Json, Response},
     routing::get,
     Router,
 };
@@ -45,6 +46,8 @@ use tower_http::{
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
+    /// Failed sign-in attempts per normalized email: (count, window start).
+    pub login_attempts: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
 }
 
 #[tokio::main]
@@ -83,7 +86,10 @@ async fn main() {
         ])
         .allow_headers([AUTHORIZATION, CONTENT_TYPE]);
 
-    let state = AppState { pool };
+    let state = AppState {
+        pool,
+        login_attempts: Arc::new(Mutex::new(HashMap::new())),
+    };
 
     let api = Router::new()
         .merge(auth::routes())
@@ -94,7 +100,8 @@ async fn main() {
         .merge(history::routes())
         .merge(comments::routes())
         .merge(chat::routes())
-        .merge(collab::routes());
+        // Unknown API paths answer with the JSON envelope, never the SPA.
+        .fallback(api_not_found);
 
     let app = Router::new()
         .route("/health", get(health))
@@ -121,7 +128,10 @@ async fn main() {
         app
     };
 
-    let app = app.layer(cors).with_state(state);
+    let app = app
+        .layer(axum::middleware::map_response(harden_response))
+        .layer(cors)
+        .with_state(state);
 
     // THOTEX_BIND overrides the listen address (default 127.0.0.1:3001).
     let bind = std::env::var("THOTEX_BIND").unwrap_or_else(|_| "127.0.0.1:3001".to_string());
@@ -136,6 +146,75 @@ async fn main() {
         eprintln!("FATAL: server error: {e}");
         std::process::exit(1);
     }
+}
+
+async fn api_not_found() -> error::ApiError {
+    error::ApiError::not_found("route")
+}
+
+/// Largest plain-text rejection body re-wrapped into the JSON envelope.
+const MAX_REWRAP_BYTES: usize = 64 * 1024;
+
+/// Every response: baseline security headers. Client errors produced by the
+/// framework itself (JSON/query/path rejections, body limits, 405) come back
+/// as plain text; re-wrap them in the API's `{code, message}` envelope.
+async fn harden_response(response: Response) -> Response {
+    let status = response.status();
+    let is_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    let is_upgrade = status == StatusCode::SWITCHING_PROTOCOLS;
+    let mut response = if status.is_client_error() && !is_json && !is_upgrade {
+        let (parts, body) = response.into_parts();
+        let text = axum::body::to_bytes(body, MAX_REWRAP_BYTES)
+            .await
+            .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+            .unwrap_or_default();
+        let code = match status {
+            StatusCode::NOT_FOUND => "NOT_FOUND",
+            StatusCode::METHOD_NOT_ALLOWED => "METHOD_NOT_ALLOWED",
+            StatusCode::PAYLOAD_TOO_LARGE => "PAYLOAD_TOO_LARGE",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => "UNSUPPORTED_MEDIA_TYPE",
+            StatusCode::UNPROCESSABLE_ENTITY => "INVALID_BODY",
+            _ => "BAD_REQUEST",
+        };
+        let message = match status {
+            StatusCode::PAYLOAD_TOO_LARGE => "request body is too large".to_string(),
+            StatusCode::METHOD_NOT_ALLOWED => "method not allowed for this route".to_string(),
+            _ if text.is_empty() => status
+                .canonical_reason()
+                .unwrap_or("bad request")
+                .to_lowercase(),
+            _ => text,
+        };
+        let mut wrapped = error::ApiError::new(status, code, message).into_response();
+        for (name, value) in parts.headers.iter() {
+            if *name != header::CONTENT_TYPE && *name != header::CONTENT_LENGTH {
+                wrapped.headers_mut().insert(name.clone(), value.clone());
+            }
+        }
+        wrapped
+    } else {
+        response
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "strict-origin-when-cross-origin"),
+        (header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+        ),
+    ] {
+        if !headers.contains_key(&name) {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+    }
+    response
 }
 
 /// Liveness probe: no database access required.

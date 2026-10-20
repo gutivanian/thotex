@@ -28,6 +28,8 @@ const STORE_DEBOUNCE_MS = 2_000; // coalesce rapid edits before PG write
 const STORE_MAX_DEBOUNCE_MS = 10_000; // but never delay a write beyond this
 const ROLE_CACHE_MS = 1_000; // how stale a re-checked role may be
 const EXTERNAL_SYNC_MS = 5_000; // how often loaded docs pick up API writes
+// Hocuspocus "Reset Connection" close code (@hocuspocus/common): clients reconnect.
+const RESET_CONNECTION_CODE = 4205;
 
 // ---- config ----
 /**
@@ -301,15 +303,22 @@ const server = new Server({
     if (row) bases.set(documentName, { content: ytext.toString(), updatedAt: row.updatedAt });
   },
 
-  async beforeHandleMessage({ context, documentName }) {
+  async beforeHandleMessage({ context, documentName, connection }) {
     const ctx = context as AuthContext;
     if (!ctx?.userId) return;
     const role = await currentRole(ctx.projectId, ctx.userId);
     if (role !== ctx.role) {
-      // Removed or role changed: drop the connection; the client reconnects
-      // and is authenticated again with its current access (or refused).
+      // Removed or role changed: close the whole socket (not just this
+      // document) so the provider reconnects on its own and authenticates
+      // again with its current access — read-only, or refused.
       console.log(`[access] user=${ctx.userId} doc=${documentName}: ${ctx.role} -> ${role ?? 'none'}; closing`);
-      throw Object.assign(new Error('access changed'), { reason: 'access-changed' });
+      const socket = (connection as unknown as { webSocket?: { close?: (code: number, reason: string) => void } }).webSocket;
+      try {
+        socket?.close?.(RESET_CONNECTION_CODE, 'access-changed');
+      } catch (e) {
+        console.error('[access] socket close failed:', e instanceof Error ? e.message : e);
+      }
+      throw Object.assign(new Error('access changed'), { code: RESET_CONNECTION_CODE, reason: 'access-changed' });
     }
   },
 

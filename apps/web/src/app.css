@@ -23,7 +23,7 @@
 	--c-raised: oklch(0.9015 0.0059 333.99);
 	--c-panel: oklch(0.985 0.004 332);
 	--c-fg: oklch(0.2035 0.0111 332.79);
-	--c-muted: oklch(0.5139 0.0107 331.1);
+	--c-muted: oklch(0.47 0.0107 331.1); /* ≥4.5:1 on raised/pdf backgrounds */
 	--c-border: oklch(0.8658 0.0077 332.14);
 	--c-border-strong: oklch(0.6423 0.0083 332.2);
 	--c-ring: oklch(0.6492 0.125 327.4);
@@ -34,7 +34,7 @@
 	--c-primary-solid: oklch(0.5746 0.1242 327.57);
 	--c-primary-fg: oklch(0.9893 0.0067 325.63);
 	--c-primary-hover: oklch(0.5138 0.1255 327.21);
-	--c-primary-text: oklch(0.5586 0.1257 327.09);
+	--c-primary-text: oklch(0.48 0.1257 327.09); /* ≥4.5:1 on primary-soft */
 	--c-primary-soft: oklch(0.6492 0.125 327.4 / 0.14);
 
 	/* Secondary · orchid */

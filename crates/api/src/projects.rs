@@ -99,7 +99,7 @@ struct NameRequest {
 
 fn valid_name(raw: &str) -> Result<&str, ApiError> {
     let name = raw.trim();
-    if name.is_empty() || name.len() > 200 {
+    if name.is_empty() || name.chars().count() > 200 {
         return Err(ApiError::bad_request(
             "INVALID_NAME",
             "project name must be 1-200 characters",

@@ -121,6 +121,11 @@ export async function login(email: string, password: string): Promise<Session> {
 	});
 }
 
+/** Revoke the current session on the server (best effort). */
+export async function logout(): Promise<void> {
+	await request<unknown>('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+}
+
 // ---- Projects ----
 
 export async function listProjects(): Promise<Project[]> {

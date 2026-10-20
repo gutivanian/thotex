@@ -166,6 +166,16 @@ async fn create_comment(
     } else {
         let path = thotex_common::validate_relative_path(&req.path)
             .map_err(|e| ApiError::bad_request("INVALID_PATH", format!("invalid path: {e}")))?;
+        let file: Option<(i32,)> =
+            sqlx::query_as("SELECT 1 FROM files WHERE project_id = $1 AND path = $2")
+                .bind(project_id)
+                .bind(&path)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(ApiError::internal)?;
+        if file.is_none() {
+            return Err(ApiError::not_found("file"));
+        }
         if req.quote.len() > MAX_QUOTE {
             return Err(ApiError::bad_request(
                 "INVALID_COMMENT",
@@ -236,6 +246,19 @@ async fn update_comment(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_write(&state, auth.user_id, project_id).await?;
     let author = author_of(&state, project_id, comment_id).await?;
+    // Validate everything before writing anything: no partial updates.
+    let body = match req.body.as_deref() {
+        Some(raw) => {
+            if author != Some(auth.user_id) {
+                return Err(ApiError::forbidden(
+                    "NOT_AUTHOR",
+                    "you can only edit your own comments",
+                ));
+            }
+            Some(valid_body(raw)?)
+        }
+        None => None,
+    };
 
     if let Some(resolved) = req.resolved {
         sqlx::query("UPDATE comments SET resolved = $3, updated_at = now() WHERE id = $1 AND project_id = $2")
@@ -246,14 +269,7 @@ async fn update_comment(
             .await
             .map_err(ApiError::internal)?;
     }
-    if let Some(raw) = req.body.as_deref() {
-        if author != Some(auth.user_id) {
-            return Err(ApiError::forbidden(
-                "NOT_AUTHOR",
-                "you can only edit your own comments",
-            ));
-        }
-        let body = valid_body(raw)?;
+    if let Some(body) = body {
         sqlx::query(
             "UPDATE comments SET body = $3, updated_at = now() WHERE id = $1 AND project_id = $2",
         )

@@ -11,7 +11,8 @@
 		deleteProject,
 		removeMember,
 		getMe,
-		updateMe
+		updateMe,
+		logout as apiLogout
 	} from '$lib/api';
 	import type { Me, Project } from '$lib/types';
 	import { TEMPLATES, type ProjectTemplate } from '$lib/templates';
@@ -101,7 +102,8 @@
 		}
 	}
 
-	function logout() {
+	async function logout() {
+		await apiLogout();
 		clearSession();
 		goto('/login');
 	}
@@ -211,7 +213,7 @@
 				showProfile = true;
 			}
 		},
-		{ label: 'Sign out', icon: 'logout', onSelect: logout }
+		{ label: 'Sign out', icon: 'logout', onSelect: () => void logout() }
 	]);
 
 	onMount(load);

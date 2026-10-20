@@ -1566,3 +1566,14 @@ Callers without a role get `404`; writes without permission get `403`
 | `GET /builds/{id}`, `GET /builds/{id}/artifact`, `POST /builds/{id}/cancel` | viewer | |
 
 Schema for these features: `migrations/004_collaboration.sql`.
+
+## Changes from the 2026-10-20 end-to-end test round
+
+- `POST /api/v1/auth/logout` — revokes the presented bearer token (200 `{data:{logged_out:true}}`, 401 if the token is unknown).
+- Login: 10 failed attempts per email within 15 minutes → `429 TOO_MANY_ATTEMPTS`. Passwords are 8–1024 characters (`WEAK_PASSWORD`, `PASSWORD_TOO_LONG`); emails need `local@domain.tld`.
+- Every 4xx is the `{code, message}` envelope, including framework rejections (`INVALID_BODY` 422, `BAD_REQUEST` 400, `UNSUPPORTED_MEDIA_TYPE` 415, `PAYLOAD_TOO_LARGE` 413, `METHOD_NOT_ALLOWED` 405) and unknown `/api/v1/*` routes (`404 NOT_FOUND`). The Phase-0 `/api/v1/ws` stub is removed.
+- Files: a file and a folder can no longer share a path (`400 PATH_CONFLICT`); PUT with `base_updated_at` for a file deleted meanwhile → `409 STALE_WRITE`; PUT text over a binary file → `409 BINARY_FILE`; DELETE of a missing file → `404`.
+- Comments: new threads must anchor to an existing file (`404`); a PATCH that fails validation changes nothing.
+- Members: removing a non-member → `404`; the owner cannot remove themselves (`400 OWNER_CANNOT_LEAVE`).
+- Project names are limited to 200 characters (not bytes).
+- Responses carry `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Strict-Transport-Security` and a `frame-ancestors 'none'` CSP.

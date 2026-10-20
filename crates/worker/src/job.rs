@@ -21,7 +21,7 @@ use crate::WorkerConfig;
 const BUILD_TIMEOUT_SECS: u64 = 120;
 /// How often the supervisor checks for CANCEL_REQUESTED while compiling.
 const CANCEL_POLL_MS: u64 = 500;
-/// Per-stream stdout/stderr capture cap; stored log keeps the tail.
+/// Per-stream stdout/stderr capture cap (the tail is kept).
 const STREAM_CAP_BYTES: usize = 102_400;
 /// Stored `builds.log` keeps at most this many trailing bytes.
 const LOG_TAIL_BYTES: usize = 204_800;
@@ -274,6 +274,25 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     result
 }
 
+/// Mark a build FAILED (WORKER_ERROR) after `run_job` returned an internal
+/// error, and remove its scratch directory. Terminal builds are left alone.
+pub async fn fail_after_error(pool: &PgPool, config: &WorkerConfig, build_id: Uuid, error: &str) {
+    cleanup(&PathBuf::from(&config.work_root).join(build_id.to_string())).await;
+    let note = format!("\nthotex-worker: internal error, build aborted: {error}\n");
+    let res = sqlx::query(
+        "UPDATE builds
+         SET status = 'FAILED', error_code = 'WORKER_ERROR', log = log || $2, completed_at = now()
+         WHERE id = $1 AND status IN ('PREPARING', 'RUNNING', 'CANCEL_REQUESTED')",
+    )
+    .bind(build_id)
+    .bind(note)
+    .execute(pool)
+    .await;
+    if let Err(e) = res {
+        eprintln!("build {build_id}: could not mark WORKER_ERROR: {e}");
+    }
+}
+
 /// Validate a zero-exit compilation: the expected PDF must exist, start with
 /// `%PDF`, and have a sane size. On success the artifact is copied to durable
 /// storage and the build is marked SUCCEEDED.
@@ -400,6 +419,13 @@ fn spawn_compiler(
         format!("-output-directory={}", out_dir.display()).into(),
         job.root_file.clone().into(),
     ];
+    // Paranoid input: documents may not \input/\openin absolute paths or
+    // parent directories (host files such as /etc/passwd), except under
+    // TEXMFOUTPUT, the job's own output directory.
+    let env: [(&str, OsString); 2] = [
+        ("openin_any", "p".into()),
+        ("TEXMFOUTPUT", out_dir.as_os_str().to_owned()),
+    ];
     spawn_tool(
         config,
         &config.xelatex,
@@ -407,7 +433,7 @@ fn spawn_compiler(
         src_dir,
         job_dir,
         drop_privs,
-        &[],
+        &env,
     )
 }
 
@@ -641,19 +667,32 @@ where
         Some(r) => r,
         None => return Vec::new(),
     };
-    let mut buf = Vec::new();
+    // Keep the LAST STREAM_CAP_BYTES: TeX reports errors at the end.
+    let mut buf: Vec<u8> = Vec::new();
+    let mut dropped = false;
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                let room = STREAM_CAP_BYTES.saturating_sub(buf.len());
-                if room > 0 {
-                    buf.extend_from_slice(&chunk[..n.min(room)]);
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > 2 * STREAM_CAP_BYTES {
+                    let cut = buf.len() - STREAM_CAP_BYTES;
+                    buf.drain(..cut);
+                    dropped = true;
                 }
-                // else: drain without storing
             }
         }
+    }
+    if buf.len() > STREAM_CAP_BYTES {
+        let cut = buf.len() - STREAM_CAP_BYTES;
+        buf.drain(..cut);
+        dropped = true;
+    }
+    if dropped {
+        let mut out = b"[thotex-worker: earlier output truncated]\n".to_vec();
+        out.extend_from_slice(&buf);
+        buf = out;
     }
     buf
 }

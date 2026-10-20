@@ -154,17 +154,25 @@
 			</div>
 		{:else}
 			{#each shown as t (t.root.id)}
+				<!-- Mouse convenience only; the quote is the keyboard control. -->
+				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 				<div
 					class="thread"
 					class:active={t.root.id === activeThreadId}
-					role="button"
-					tabindex="0"
 					onclick={() => onFocusThread(t.root.id)}
-					onkeydown={(e) => {
-						if (e.key === 'Enter' && e.target === e.currentTarget) onFocusThread(t.root.id);
-					}}
 				>
-					<blockquote class:gone={!t.located}>{t.root.quote}{#if !t.located}<span class="gone-tag">text changed</span>{/if}</blockquote>
+					<blockquote
+						class:gone={!t.located}
+						role="button"
+						tabindex="0"
+						aria-label={`Show “${t.root.quote.slice(0, 60)}” in the editor`}
+						onkeydown={(e) => {
+							if (e.key === 'Enter' || e.key === ' ') {
+								e.preventDefault();
+								onFocusThread(t.root.id);
+							}
+						}}
+					>{t.root.quote}{#if !t.located}<span class="gone-tag">text changed</span>{/if}</blockquote>
 					{#each [t.root, ...t.replies] as c (c.id)}
 						<div class="comment">
 							<div class="c-head">

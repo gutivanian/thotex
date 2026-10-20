@@ -9,7 +9,7 @@ use argon2::{
 };
 use axum::{
     extract::{FromRequestParts, State},
-    http::{header::AUTHORIZATION, request::Parts},
+    http::{header::AUTHORIZATION, request::Parts, HeaderMap, StatusCode},
     response::Json,
     routing::{get, post},
     Router,
@@ -17,6 +17,7 @@ use axum::{
 use chrono::{Duration, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -26,6 +27,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout))
         .route("/auth/me", get(me).patch(update_me))
 }
 
@@ -41,13 +43,7 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let token = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .filter(|s| !s.is_empty())
-            .ok_or_else(ApiError::unauthorized)?;
+        let token = bearer_token(&parts.headers).ok_or_else(ApiError::unauthorized)?;
 
         let token_hash = sha256_hex(token);
         let row: Option<(Uuid,)> = sqlx::query_as(
@@ -142,11 +138,65 @@ struct LoginResponse {
     user_id: Uuid,
 }
 
+/// Failed sign-ins allowed per email within LOGIN_WINDOW before 429.
+const MAX_FAILED_LOGINS: u32 = 10;
+const LOGIN_WINDOW: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Too many recent failures for this email?
+fn login_blocked(state: &AppState, email: &str) -> bool {
+    let attempts = state
+        .login_attempts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let blocked = match attempts.get(email) {
+        Some((n, since)) => *n >= MAX_FAILED_LOGINS && since.elapsed() < LOGIN_WINDOW,
+        None => false,
+    };
+    blocked
+}
+
+fn record_login_failure(state: &AppState, email: &str) {
+    let mut attempts = state
+        .login_attempts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if attempts.len() > 10_000 {
+        attempts.retain(|_, (_, since)| since.elapsed() < LOGIN_WINDOW);
+    }
+    let entry = attempts
+        .entry(email.to_string())
+        .or_insert((0, std::time::Instant::now()));
+    if entry.1.elapsed() >= LOGIN_WINDOW {
+        *entry = (0, std::time::Instant::now());
+    }
+    entry.0 += 1;
+}
+
+fn clear_login_failures(state: &AppState, email: &str) {
+    state
+        .login_attempts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(email);
+}
+
 async fn login(
     State(state): State<AppState>,
     Json(body): Json<LoginRequest>,
 ) -> Result<Json<LoginResponse>, ApiError> {
     let email = normalize_email(&body.email);
+    if login_blocked(&state, &email) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "TOO_MANY_ATTEMPTS",
+            "too many failed sign-in attempts; try again in 15 minutes",
+        ));
+    }
+    // Never spend Argon2 time on oversized input.
+    if body.password.chars().count() > MAX_PASSWORD_CHARS {
+        record_login_failure(&state, &email);
+        return Err(ApiError::invalid_credentials());
+    }
 
     let row: Option<(Uuid, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE email = $1")
@@ -158,7 +208,10 @@ async fn login(
     let (user_id, stored_hash) = match row {
         Some(r) => r,
         // Same generic message whether the account exists or not.
-        None => return Err(ApiError::invalid_credentials()),
+        None => {
+            record_login_failure(&state, &email);
+            return Err(ApiError::invalid_credentials());
+        }
     };
 
     let password = body.password.clone();
@@ -167,8 +220,10 @@ async fn login(
             .await
             .map_err(|e| ApiError::internal(format!("verification task failed: {e}")))?;
     if !verified {
+        record_login_failure(&state, &email);
         return Err(ApiError::invalid_credentials());
     }
+    clear_login_failures(&state, &email);
 
     let token = new_token();
     let token_hash = sha256_hex(&token);
@@ -183,6 +238,31 @@ async fn login(
         .map_err(ApiError::internal)?;
 
     Ok(Json(LoginResponse { token, user_id }))
+}
+
+/// Revoke the session behind the presented bearer token.
+async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let token = bearer_token(&headers).ok_or_else(ApiError::unauthorized)?;
+    let res = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+        .bind(sha256_hex(token))
+        .execute(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError::unauthorized());
+    }
+    Ok(Json(json!({ "data": { "logged_out": true } })))
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .filter(|s| !s.is_empty())
 }
 
 #[derive(Serialize)]
@@ -236,8 +316,19 @@ fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
+/// local@domain with a non-empty local part and a dotted domain whose labels
+/// are all non-empty; no whitespace; at most 254 bytes.
 fn validate_email(email: &str) -> Result<(), ApiError> {
-    if email.len() >= 3 && email.contains('@') && email.contains('.') {
+    let shape_ok = match email.split_once('@') {
+        Some((local, domain)) => {
+            !local.is_empty()
+                && !domain.contains('@')
+                && domain.contains('.')
+                && domain.split('.').all(|label| !label.is_empty())
+        }
+        None => false,
+    };
+    if shape_ok && email.len() <= 254 && !email.chars().any(char::is_whitespace) {
         Ok(())
     } else {
         Err(ApiError::bad_request(
@@ -247,14 +338,23 @@ fn validate_email(email: &str) -> Result<(), ApiError> {
     }
 }
 
+/// Upper bound so a request can never buy unbounded Argon2 work.
+const MAX_PASSWORD_CHARS: usize = 1024;
+
 fn validate_password(password: &str) -> Result<(), ApiError> {
-    if password.len() >= 8 {
-        Ok(())
-    } else {
+    let n = password.chars().count();
+    if n < 8 {
         Err(ApiError::bad_request(
             "WEAK_PASSWORD",
             "password must be at least 8 characters",
         ))
+    } else if n > MAX_PASSWORD_CHARS {
+        Err(ApiError::bad_request(
+            "PASSWORD_TOO_LONG",
+            format!("password must be at most {MAX_PASSWORD_CHARS} characters"),
+        ))
+    } else {
+        Ok(())
     }
 }
 

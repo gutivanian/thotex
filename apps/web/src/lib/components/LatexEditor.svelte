@@ -213,6 +213,7 @@
 		const startState = EditorState.create({
 			doc: content,
 			extensions: [
+				EditorView.contentAttributes.of({ 'aria-label': `Source of ${fileName}` }),
 				lineNumbers(),
 				foldGutter({ markerDOM: (open) => {
 					const s = document.createElement('span');
