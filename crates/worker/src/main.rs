@@ -193,9 +193,9 @@ impl WorkerConfig {
         // Full isolation first; if the host refuses a private network
         // namespace, keep the filesystem isolation and share the network.
         let mut net_note = "";
-        if let Err(full) = self.probe(&sb, &self.xelatex, "XeTeX") {
+        if let Err(full) = self.probe(&sb, &self.xelatex, &["-interaction=nonstopmode", "-halt-on-error", "probe.tex"], "probe.pdf") {
             sb.share_net = true;
-            if let Err(e) = self.probe(&sb, &self.xelatex, "XeTeX") {
+            if let Err(e) = self.probe(&sb, &self.xelatex, &["-interaction=nonstopmode", "-halt-on-error", "probe.tex"], "probe.pdf") {
                 self.sandbox_note = format!("none (bwrap probe failed: {full}; with shared network: {e})");
                 return;
             }
@@ -204,7 +204,7 @@ impl WorkerConfig {
         let biber = Path::new(&self.xelatex).with_file_name("biber");
         self.sandbox_biber = biber.exists()
             && self
-                .probe(&sb, &biber.to_string_lossy(), "biber")
+                .probe(&sb, &biber.to_string_lossy(), &["--version"], "biber")
                 .is_ok();
         self.sandbox_note = format!(
             "bwrap {}{net_note}{}",
@@ -214,34 +214,47 @@ impl WorkerConfig {
         self.sandbox = Some(sb);
     }
 
-    /// Run `<program> --version` through the same privilege drop + sandbox
-    /// chain a build uses; Ok when its output mentions `expect`.
-    fn probe(&self, sb: &sandbox::Sandbox, program: &str, expect: &str) -> Result<(), String> {
+    /// Run `<program> <args>` through the same privilege drop + sandbox
+    /// chain a build uses; Ok when its output mentions `expect` or it
+    /// produced a file named `expect` (a real compile, so a sandbox that
+    /// hides the TeX tree from the compiler user is caught here).
+    fn probe(&self, sb: &sandbox::Sandbox, program: &str, args: &[&str], expect: &str) -> Result<(), String> {
         let dir = Path::new(&self.work_root).join(".sandbox-probe");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir probe dir: {e}"))?;
+        std::fs::write(
+            dir.join("probe.tex"),
+            "\\documentclass{article}\\begin{document}probe\\end{document}\n",
+        )
+        .map_err(|e| format!("write probe.tex: {e}"))?;
         if let Some((uid, gid)) = self.priv_drop {
             let _ = std::process::Command::new("/usr/bin/chown")
-                .args([format!("{uid}:{gid}"), dir.to_string_lossy().into_owned()])
+                .args(["-R".to_string(), format!("{uid}:{gid}"), dir.to_string_lossy().into_owned()])
                 .status();
         }
         let mut argv = command_line(&self.setpriv, self.priv_drop, Some(sb), &dir, &dir, program);
-        argv.push("--version".into());
-        let out = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
+        argv.extend(args.iter().map(OsString::from));
+        let mut cmd = std::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..])
             .env_clear()
             .env("HOME", &dir)
             .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("spawn: {e}"));
+            .stdin(Stdio::null());
+        if let Some(conf) = &self.fontconfig_file {
+            cmd.env("FONTCONFIG_FILE", conf);
+        }
+        let out = cmd.output().map_err(|e| format!("spawn: {e}"));
+        let produced = dir.join(expect).is_file();
         let _ = std::fs::remove_dir_all(&dir);
         let out = out?;
         let stdout = String::from_utf8_lossy(&out.stdout);
-        if out.status.success() && stdout.contains(expect) {
+        if out.status.success() && (produced || stdout.contains(expect)) {
             Ok(())
         } else {
-            let err: String = String::from_utf8_lossy(&out.stderr).trim().chars().take(200).collect();
+            // TeX reports errors on stdout: keep the tail of both streams.
+            let both = format!("{}{}", String::from_utf8_lossy(&out.stderr).trim(), stdout.trim());
+            let skip = both.chars().count().saturating_sub(300);
+            let err: String = both.chars().skip(skip).collect();
             Err(format!("{}: {err}", out.status))
         }
     }

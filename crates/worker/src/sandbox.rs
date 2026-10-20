@@ -84,6 +84,15 @@ impl Sandbox {
         for opt in namespaces.iter().chain(["--die-with-parent", "--new-session"].iter()) {
             a.push(OsString::from(*opt));
         }
+        // Parent directories of the mounts: created explicitly world-
+        // traversable, or bwrap makes them with the worker's umask and the
+        // dropped compiler user cannot reach the TeX tree or its job dir.
+        for dir in self.parent_dirs(job_dir) {
+            a.push("--perms".into());
+            a.push("0755".into());
+            a.push("--dir".into());
+            a.push(dir.into_os_string());
+        }
         for p in &self.ro_paths {
             match std::fs::read_link(p) {
                 // Merged-/usr systems: /bin -> usr/bin etc. stay symlinks.
@@ -104,6 +113,8 @@ impl Sandbox {
             a.push(dev.into());
             a.push(dev.into());
         }
+        a.push("--perms".into());
+        a.push("1777".into());
         a.push("--tmpfs".into());
         a.push("/tmp".into());
         a.push("--bind".into());
@@ -113,6 +124,26 @@ impl Sandbox {
         a.push(cwd.as_os_str().to_owned());
         a.push("--".into());
         a
+    }
+
+    /// Ancestors of the bind targets (not `/`, not mounts themselves),
+    /// parents before children.
+    fn parent_dirs(&self, job_dir: &Path) -> Vec<PathBuf> {
+        let targets: Vec<&Path> = self
+            .ro_paths
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(std::iter::once(job_dir))
+            .collect();
+        let mut dirs = std::collections::BTreeSet::new();
+        for t in &targets {
+            for anc in t.ancestors().skip(1) {
+                if anc.parent().is_some() && !targets.contains(&anc) {
+                    dirs.insert(anc.to_path_buf());
+                }
+            }
+        }
+        dirs.into_iter().collect()
     }
 }
 
@@ -149,5 +180,21 @@ mod tests {
             Some(PathBuf::from("/home/hatch/texlive"))
         );
         assert_eq!(tex_tree_for("/usr/bin/xelatex"), None);
+    }
+
+    #[test]
+    fn parent_dirs_before_children() {
+        let sb = Sandbox {
+            bwrap: PathBuf::from("/usr/bin/bwrap"),
+            ro_paths: vec![PathBuf::from("/usr"), PathBuf::from("/home/hatch/texlive")],
+            share_net: false,
+            rootful: true,
+        };
+        assert_eq!(
+            sb.parent_dirs(Path::new("/home/hatch/workspace/jobs/1")),
+            ["/home", "/home/hatch", "/home/hatch/workspace", "/home/hatch/workspace/jobs"]
+                .map(PathBuf::from)
+                .to_vec()
+        );
     }
 }
