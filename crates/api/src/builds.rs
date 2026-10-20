@@ -210,20 +210,32 @@ async fn get_artifact(
 ) -> Result<Response, ApiError> {
     let row = owned_build(&state, auth.user_id, build_id).await?;
 
-    // CDN first: if the worker uploaded the artifact to Cloudinary, redirect
-    // there. The URL is worker-generated (never user input); still, only
-    // allow https URLs to avoid open-redirect abuse if the DB value was tampered.
-    if let ("SUCCEEDED", Some(url)) = (&row.2[..], &row.11) {
-        if url.starts_with("https://") {
-            return Ok((StatusCode::FOUND, [(header::LOCATION, url.as_str())]).into_response());
-        }
-        eprintln!("suspicious artifact_url for build {build_id}; falling back to local");
+    if row.2 != "SUCCEEDED" {
+        return Err(ApiError::not_found("artifact"));
     }
+    // The local copy is served first (after the access check above). The
+    // private CDN copy is only a fallback, reached through a signed link that
+    // expires within minutes; no artifact has a public URL.
+    if let Some(bytes) = local_artifact(build_id, row.10.as_deref()).await {
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/pdf"),
+                (header::CONTENT_DISPOSITION, "inline; filename=\"output.pdf\""),
+            ],
+            bytes,
+        )
+            .into_response());
+    }
+    if let Some(link) = row.11.as_deref().and_then(crate::cdn::download_url) {
+        return Ok((StatusCode::FOUND, [(header::LOCATION, link)]).into_response());
+    }
+    Err(ApiError::not_found("artifact"))
+}
 
-    let artifact_path = match (&row.2[..], &row.10) {
-        ("SUCCEEDED", Some(p)) => p.clone(),
-        _ => return Err(ApiError::not_found("artifact")),
-    };
+/// The worker's local copy of a build's PDF, if it is present and valid.
+async fn local_artifact(build_id: Uuid, artifact_path: Option<&str>) -> Option<Vec<u8>> {
+    let artifact_path = artifact_path?;
 
     // Defense in depth: the worker writes under ARTIFACTS_DIR/<build_id>/.
     // Never serve a path that escapes it, even if the DB value was tampered.
@@ -232,29 +244,15 @@ async fn get_artifact(
     let candidate = artifacts_root.join(format!("{build_id}/output.pdf"));
     if artifact_path != candidate.to_string_lossy() {
         eprintln!("artifact path mismatch for build {build_id}: {artifact_path}");
-        return Err(ApiError::not_found("artifact"));
+        return None;
     }
 
-    let bytes = tokio::fs::read(&candidate)
-        .await
-        .map_err(|_| ApiError::not_found("artifact"))?;
+    let bytes = tokio::fs::read(&candidate).await.ok()?;
     if !bytes.starts_with(b"%PDF") {
         eprintln!("artifact for build {build_id} is not a PDF");
-        return Err(ApiError::not_found("artifact"));
+        return None;
     }
-
-    Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/pdf"),
-            (
-                header::CONTENT_DISPOSITION,
-                "inline; filename=\"output.pdf\"",
-            ),
-        ],
-        bytes,
-    )
-        .into_response())
+    Some(bytes)
 }
 
 async fn cancel_build(

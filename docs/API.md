@@ -1577,3 +1577,4 @@ Schema for these features: `migrations/004_collaboration.sql`.
 - Members: removing a non-member → `404`; the owner cannot remove themselves (`400 OWNER_CANNOT_LEAVE`).
 - Project names are limited to 200 characters (not bytes).
 - Responses carry `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Strict-Transport-Security` and a `frame-ancestors 'none'` CSP.
+- `GET /builds/{id}/artifact` serves the worker's local PDF after the access check. Cloudinary copies are uploaded as private (`authenticated`) assets; `builds.artifact_url` now stores `cdn:<resource_type>:<public_id>`, and the API only redirects to a signed private-download link (valid 5 minutes) when the local file is missing. Builds uploaded before this change still have public Cloudinary URLs.

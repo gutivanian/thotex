@@ -10,6 +10,7 @@
 mod access;
 mod auth;
 mod builds;
+mod cdn;
 mod chat;
 mod comments;
 mod error;

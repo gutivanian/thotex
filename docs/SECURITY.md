@@ -1400,3 +1400,7 @@ Security implementation is complete only when:
 **Final principle:** ThoTeX must assume that users can intentionally submit malicious projects. The platform's security must come from enforced isolation, least privilege, correct authorization, and tested recovery — not from assuming users will behave safely.
 
 **Final instruction to the implementation agent:** Never weaken an isolation, authorization, or resource-limit control merely to make a test pass. If a required security boundary cannot be implemented with the current architecture, document the limitation, block the affected feature from production, and propose a safer design.
+
+## Compiler sandbox on the dev VM (2026-10-20)
+
+TeX Live 2026 ignores `openin_any` for reading, so TeX settings cannot keep documents away from host files. The worker therefore runs xelatex, bibtex and (when its probe passes) biber inside bubblewrap: only `/usr`, `/bin`, `/lib*`, font/TeX config, the TeX Live tree (read-only), a private `/tmp` and the job directory (read-write) are visible, and every namespace is unshared (no network). `/proc` is not mounted. bwrap is looked up at `THOTEX_BWRAP`, `/home/hatch/bin/bwrap`, `/usr/bin/bwrap`; at startup the worker probes it as the unprivileged compiler user and falls back to no sandbox (recorded) if the probe fails. Each build log starts with `[thotex-worker] sandbox: …`. `THOTEX_SANDBOX=off` disables it.

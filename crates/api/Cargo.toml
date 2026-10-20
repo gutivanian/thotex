@@ -22,5 +22,8 @@ chrono = { version = "0.4", features = ["serde"] }
 argon2 = "0.5"
 rand = "0.8"
 sha2 = "0.10"
+# Signed, expiring Cloudinary download links for private PDFs (already in the
+# lockfile via the worker).
+sha1 = "0.10"
 hex = "0.4"
 thotex-common = { path = "../common" }

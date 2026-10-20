@@ -23,9 +23,12 @@
 
 mod cloudinary;
 mod job;
+mod sandbox;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use sqlx::{
@@ -52,6 +55,14 @@ pub struct WorkerConfig {
     pub priv_drop: Option<(u32, u32)>,
     pub work_root: String,
     pub artifacts_root: String,
+    /// TeX Live's fontconfig file (fontspec finds distribution fonts by name).
+    pub fontconfig_file: Option<PathBuf>,
+    /// bubblewrap sandbox for TeX tools, when available and working.
+    pub sandbox: Option<sandbox::Sandbox>,
+    /// Whether biber also runs inside the sandbox (it is probed separately).
+    pub sandbox_biber: bool,
+    /// One-line description written into every build log.
+    pub sandbox_note: String,
 }
 
 #[tokio::main]
@@ -136,13 +147,96 @@ impl WorkerConfig {
             }
         };
 
-        Self {
+        let fontconfig_file = sandbox::fontconfig_file_for(&xelatex);
+        let mut config = Self {
             xelatex,
             setpriv,
             priv_drop,
             work_root: std::env::var("THOTEX_WORK_ROOT").unwrap_or_else(|_| WORK_ROOT.to_string()),
             artifacts_root: std::env::var("THOTEX_ARTIFACTS_DIR")
                 .unwrap_or_else(|_| ARTIFACTS_ROOT.to_string()),
+            fontconfig_file,
+            sandbox: None,
+            sandbox_biber: false,
+            sandbox_note: String::new(),
+        };
+        config.enable_sandbox();
+        println!("thotex-worker: sandbox: {}", config.sandbox_note);
+        config
+    }
+
+    /// Use bubblewrap when it exists and can actually run the TeX tools
+    /// (as the unprivileged compiler user); otherwise keep running without it
+    /// and record why. THOTEX_SANDBOX=off disables it explicitly.
+    fn enable_sandbox(&mut self) {
+        if std::env::var("THOTEX_SANDBOX").is_ok_and(|v| v == "off") {
+            self.sandbox_note = "none (disabled by THOTEX_SANDBOX=off)".to_string();
+            return;
+        }
+        let tree = sandbox::tex_tree_for(&self.xelatex);
+        let sb = match sandbox::Sandbox::locate(tree.as_deref()) {
+            Ok(sb) => sb,
+            Err(e) => {
+                self.sandbox_note = format!("none ({e})");
+                return;
+            }
+        };
+        if let Err(e) = self.probe(&sb, &self.xelatex, "XeTeX") {
+            self.sandbox_note = format!("none (bwrap probe failed: {e})");
+            return;
+        }
+        let biber = Path::new(&self.xelatex).with_file_name("biber");
+        self.sandbox_biber = biber.exists()
+            && self
+                .probe(&sb, &biber.to_string_lossy(), "biber")
+                .is_ok();
+        self.sandbox_note = format!(
+            "bwrap {}{}",
+            sb.bwrap_path().display(),
+            if self.sandbox_biber { "" } else { " (biber unsandboxed)" }
+        );
+        self.sandbox = Some(sb);
+    }
+
+    /// Run `<program> --version` through the same privilege drop + sandbox
+    /// chain a build uses; Ok when its output mentions `expect`.
+    fn probe(&self, sb: &sandbox::Sandbox, program: &str, expect: &str) -> Result<(), String> {
+        let dir = Path::new(&self.work_root).join(".sandbox-probe");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir probe dir: {e}"))?;
+        if let Some((uid, gid)) = self.priv_drop {
+            let _ = std::process::Command::new("/usr/bin/chown")
+                .args([format!("{uid}:{gid}"), dir.to_string_lossy().into_owned()])
+                .status();
+        }
+        let mut argv: Vec<OsString> = Vec::new();
+        if let Some((uid, gid)) = self.priv_drop {
+            argv.push(self.setpriv.clone().into());
+            argv.push("--reuid".into());
+            argv.push(uid.to_string().into());
+            argv.push("--regid".into());
+            argv.push(gid.to_string().into());
+            argv.push("--clear-groups".into());
+        }
+        argv.extend(sb.prefix(&dir, &dir));
+        argv.push(program.into());
+        argv.push("--version".into());
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .env("HOME", &dir)
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("spawn: {e}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if out.status.success() && stdout.contains(expect) {
+            Ok(())
+        } else {
+            let err: String = String::from_utf8_lossy(&out.stderr).trim().chars().take(200).collect();
+            Err(format!("{}: {err}", out.status))
         }
     }
 }

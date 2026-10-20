@@ -233,7 +233,8 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         break (outcome, stdout, stderr);
     };
 
-    let mut log = String::from_utf8_lossy(&stdout).into_owned();
+    let mut log = format!("[thotex-worker] sandbox: {}\n", config.sandbox_note);
+    log.push_str(&String::from_utf8_lossy(&stdout));
     log.push_str(&bib_log);
     if !stderr.is_empty() {
         log.push_str("\n--- stderr ---\n");
@@ -350,31 +351,9 @@ async fn validate_success(
         Some(cfg) => {
             let public_id = format!("thotex/{}", job.id);
             match crate::cloudinary::upload_pdf(&cfg, &dest, &public_id).await {
-                Ok(url) => {
-                    // Verify the CDN URL is actually accessible (e.g. account
-                    // email verified). If delivery is blocked, fall back to
-                    // local serving instead of storing a dead URL.
-                    match reqwest::Client::new().head(&url).send().await {
-                        Ok(resp) if resp.status().is_success() => {
-                            println!("build {}: uploaded to CDN", job.id);
-                            Some(url)
-                        }
-                        Ok(resp) => {
-                            eprintln!(
-                                "build {}: CDN URL not accessible ({}), using local fallback",
-                                job.id,
-                                resp.status()
-                            );
-                            None
-                        }
-                        Err(e) => {
-                            eprintln!(
-                                "build {}: CDN URL check failed ({e}), using local fallback",
-                                job.id
-                            );
-                            None
-                        }
-                    }
+                Ok(reference) => {
+                    println!("build {}: uploaded to CDN (private)", job.id);
+                    Some(reference)
                 }
                 Err(e) => {
                     eprintln!(
@@ -441,24 +420,29 @@ fn spawn_tool(
     drop_privs: bool,
     extra_env: &[(&str, OsString)],
 ) -> Result<tokio::process::Child, String> {
-    let mut std_cmd = if drop_privs {
+    // argv: [setpriv … ] [bwrap … --] program args
+    let mut argv: Vec<OsString> = Vec::new();
+    if drop_privs {
         let (uid, gid) = config
             .priv_drop
             .ok_or("privilege drop requested but not configured")?;
-        let mut c = std::process::Command::new(&config.setpriv);
-        c.args([
-            "--reuid",
-            &uid.to_string(),
-            "--regid",
-            &gid.to_string(),
-            "--clear-groups",
-            program,
-        ]);
-        c
-    } else {
-        std::process::Command::new(program)
-    };
+        argv.push(config.setpriv.clone().into());
+        argv.push("--reuid".into());
+        argv.push(uid.to_string().into());
+        argv.push("--regid".into());
+        argv.push(gid.to_string().into());
+        argv.push("--clear-groups".into());
+    }
+    let is_biber = Path::new(program).file_name().is_some_and(|n| n == "biber");
+    if let Some(sb) = &config.sandbox {
+        if !is_biber || config.sandbox_biber {
+            argv.extend(sb.prefix(job_dir, cwd));
+        }
+    }
+    argv.push(program.into());
 
+    let mut std_cmd = std::process::Command::new(&argv[0]);
+    std_cmd.args(&argv[1..]);
     std_cmd
         .args(args)
         .current_dir(cwd)
@@ -476,6 +460,10 @@ fn spawn_tool(
         .stderr(Stdio::piped())
         // Own process group so timeout/cancel can SIGKILL the whole tree.
         .process_group(0);
+    // After env_clear(): TeX Live's fonts by name for fontspec.
+    if let Some(conf) = &config.fontconfig_file {
+        std_cmd.env("FONTCONFIG_FILE", conf);
+    }
 
     tokio::process::Command::from(std_cmd)
         .spawn()

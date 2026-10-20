@@ -41,9 +41,11 @@ impl CloudinaryConfig {
     }
 }
 
-/// Upload a PDF to Cloudinary. Returns the `secure_url` on success.
+/// Upload a PDF to Cloudinary as an `authenticated` (non-public) asset.
+/// Returns the stored reference `cdn:<resource_type>:<public_id>`; the API
+/// turns it into a short-lived signed download link after its access check.
 ///
-/// Signature: SHA-1 hex of `public_id=<id>&timestamp=<ts><api_secret>`
+/// Signature: SHA-1 hex of `public_id=<id>&timestamp=<ts>&type=authenticated<api_secret>`
 /// (parameters sorted alphabetically, as Cloudinary requires).
 pub async fn upload_pdf(
     config: &CloudinaryConfig,
@@ -58,7 +60,7 @@ pub async fn upload_pdf(
 
     // Signature over sorted params + secret. Secret stays in memory only.
     let to_sign = format!(
-        "public_id={}&timestamp={}{}",
+        "public_id={}&timestamp={}&type=authenticated{}",
         public_id, timestamp, config.api_secret
     );
     let mut hasher = Sha1::new();
@@ -77,6 +79,7 @@ pub async fn upload_pdf(
         .text("timestamp", timestamp)
         .text("signature", signature)
         .text("public_id", public_id.to_string())
+        .text("type", "authenticated")
         .part("file", file_part);
 
     let endpoint = format!(
@@ -105,8 +108,22 @@ pub async fn upload_pdf(
         let snippet: String = body.chars().take(200).collect();
         return Err(format!("cloudinary upload failed: {status} {snippet}"));
     }
-    // Minimal JSON extraction without a serde dependency: find "secure_url".
-    extract_secure_url(&body).ok_or_else(|| "cloudinary response missing secure_url".to_string())
+    // The secure_url of an authenticated asset embeds a permanent signature,
+    // so it is not stored; only the reference the API signs links for.
+    extract_secure_url(&body).ok_or_else(|| "cloudinary response missing secure_url".to_string())?;
+    let resource_type = extract_string(&body, "resource_type").unwrap_or_else(|| "image".to_string());
+    Ok(format!("cdn:{resource_type}:{public_id}"))
+}
+
+/// Extract a top-level `"key":"value"` string from the JSON response.
+fn extract_string(body: &str, key: &str) -> Option<String> {
+    let k = format!("\"{key}\"");
+    let start = body.find(&k)?;
+    let after_key = &body[start + k.len()..];
+    let colon = after_key.find(':')?;
+    let quoted = after_key[colon + 1..].trim_start().strip_prefix('"')?;
+    let end = quoted.find('"')?;
+    Some(quoted[..end].to_string())
 }
 
 /// Extract `"secure_url":"..."` from the JSON response without serde.
