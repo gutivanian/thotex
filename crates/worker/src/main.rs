@@ -22,6 +22,7 @@
 //!   MUST run builds in containers as a non-root user per docs/SECURITY.md.
 
 mod cloudinary;
+mod gc;
 mod job;
 mod sandbox;
 
@@ -87,6 +88,7 @@ async fn main() {
     }
 
     println!("thotex-worker: polling for builds (serial execution)");
+    let mut last_sweep: Option<std::time::Instant> = None;
     loop {
         match claim_job(&pool).await {
             Ok(Some(job)) => {
@@ -99,7 +101,14 @@ async fn main() {
                     job::fail_after_error(&pool, &config, build_id, &e).await;
                 }
             }
-            Ok(None) => tokio::time::sleep(Duration::from_secs(1)).await,
+            Ok(None) => {
+                // Idle: artifact retention, at most every gc::SWEEP_EVERY.
+                if last_sweep.map_or(true, |t| t.elapsed() >= gc::SWEEP_EVERY) {
+                    last_sweep = Some(std::time::Instant::now());
+                    gc::sweep(&pool, &config).await;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             Err(e) => {
                 eprintln!("thotex-worker: claim error: {e}");
                 tokio::time::sleep(Duration::from_secs(5)).await;

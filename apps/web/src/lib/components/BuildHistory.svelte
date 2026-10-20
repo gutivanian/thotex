@@ -49,7 +49,7 @@
 					</div>
 					<div class="file mono">{h.root_file}</div>
 					<div class="actions">
-						{#if h.status === 'SUCCEEDED'}
+						{#if h.status === 'SUCCEEDED' && h.artifact_available !== false}
 							<button class="btn ghost" disabled={busy} onclick={() => onViewPdf(h)}><Icon name="file-text" size={14} /> PDF</button>
 						{/if}
 						<button class="btn ghost" onclick={() => onViewLog(h)}><Icon name="outline" size={14} /> Log</button>

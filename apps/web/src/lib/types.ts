@@ -105,6 +105,7 @@ export interface BuildRecord {
 	created_at: string;
 	started_at: string | null;
 	completed_at: string | null;
+	artifact_available?: boolean;
 }
 
 export interface SessionHistoryEntry {
@@ -113,4 +114,6 @@ export interface SessionHistoryEntry {
 	engine: string;
 	status: string;
 	created_at: string;
+	/** False once retention removed the PDF. */
+	artifact_available?: boolean;
 }

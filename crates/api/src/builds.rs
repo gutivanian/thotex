@@ -59,6 +59,8 @@ struct BuildStatusDto {
     created_at: DateTime<Utc>,
     started_at: Option<DateTime<Utc>>,
     completed_at: Option<DateTime<Utc>>,
+    /// False once retention removed the PDF (or the build produced none).
+    artifact_available: bool,
 }
 
 type BuildRow = (
@@ -113,6 +115,7 @@ fn to_dto(row: &BuildRow) -> BuildStatusDto {
         created_at: row.7,
         started_at: row.8,
         completed_at: row.9,
+        artifact_available: row.10.is_some() || row.11.is_some(),
     }
 }
 

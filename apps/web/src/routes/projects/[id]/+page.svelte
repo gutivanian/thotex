@@ -302,7 +302,8 @@
 			root_file: rec.root_file,
 			engine: rec.engine,
 			status: rec.status,
-			created_at: rec.created_at
+			created_at: rec.created_at,
+			artifact_available: rec.artifact_available
 		};
 		const rest = history.filter((h) => h.build_id !== rec.id);
 		history = [entry, ...rest].slice(0, 50);
@@ -406,7 +407,7 @@
 			// Shared projects edit in real time, like Overleaf.
 			if (shared && activePath && !binaryPaths.has(activePath)) enableCollab();
 			// Show the most recent successful PDF straight away, like reopening Overleaf.
-			const lastOk = history.find((h) => h.status === 'SUCCEEDED');
+			const lastOk = history.find((h) => h.status === 'SUCCEEDED' && h.artifact_available !== false);
 			if (lastOk) void loadArtifact(lastOk.build_id, lastOk.root_file.replace(/\.tex$/i, '.pdf'), true);
 		} catch (e) {
 			if (!sessionExpired(e)) filesError = errMsg(e);

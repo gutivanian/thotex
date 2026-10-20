@@ -115,6 +115,56 @@ pub async fn upload_pdf(
     Ok(format!("cdn:{resource_type}:{public_id}"))
 }
 
+/// Delete an asset. Ok when it was deleted or did not exist.
+pub async fn destroy(
+    config: &CloudinaryConfig,
+    resource_type: &str,
+    kind: &str,
+    public_id: &str,
+) -> Result<(), String> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| format!("clock error: {e}"))?
+        .as_secs()
+        .to_string();
+    let to_sign = format!(
+        "public_id={public_id}&timestamp={timestamp}&type={kind}{}",
+        config.api_secret
+    );
+    let mut hasher = Sha1::new();
+    hasher.update(to_sign.as_bytes());
+    let signature = hex::encode(hasher.finalize());
+    let form = reqwest::multipart::Form::new()
+        .text("api_key", config.api_key.clone())
+        .text("timestamp", timestamp)
+        .text("signature", signature)
+        .text("public_id", public_id.to_string())
+        .text("type", kind.to_string());
+    let endpoint = format!(
+        "https://api.cloudinary.com/v1_1/{}/{resource_type}/destroy",
+        config.cloud_name
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let resp = client
+        .post(&endpoint)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("cloudinary destroy request: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    match extract_string(&body, "result").as_deref() {
+        Some("ok") | Some("not found") if status.is_success() => Ok(()),
+        _ => {
+            let snippet: String = body.chars().take(200).collect();
+            Err(format!("cloudinary destroy failed: {status} {snippet}"))
+        }
+    }
+}
+
 /// Extract a top-level `"key":"value"` string from the JSON response.
 fn extract_string(body: &str, key: &str) -> Option<String> {
     let k = format!("\"{key}\"");
