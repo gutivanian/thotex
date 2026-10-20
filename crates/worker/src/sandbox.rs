@@ -19,6 +19,9 @@ pub struct Sandbox {
     /// Keep the host network namespace: some hosts refuse to configure the
     /// loopback device of a new one (RTM_NEWADDR: Operation not permitted).
     pub share_net: bool,
+    /// The worker runs as root: bwrap needs no user namespace (hosts may
+    /// forbid those) and the privilege drop happens inside the sandbox.
+    pub rootful: bool,
 }
 
 impl Sandbox {
@@ -58,6 +61,8 @@ impl Sandbox {
             bwrap,
             ro_paths,
             share_net: false,
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            rootful: unsafe { libc::geteuid() } == 0,
         })
     }
 
@@ -68,11 +73,16 @@ impl Sandbox {
     /// `bwrap <options> --`; the tool and its arguments follow.
     pub fn prefix(&self, job_dir: &Path, cwd: &Path) -> Vec<OsString> {
         let mut a: Vec<OsString> = vec![self.bwrap.clone().into_os_string()];
-        for opt in ["--unshare-all", "--die-with-parent", "--new-session"] {
-            a.push(opt.into());
-        }
-        if self.share_net {
-            a.push("--share-net".into());
+        let namespaces: &[&str] = match (self.rootful, self.share_net) {
+            // As root: no user namespace (setpriv inside drops to the
+            // compiler user, whose uid must stay the real one).
+            (true, false) => &["--unshare-ipc", "--unshare-pid", "--unshare-net", "--unshare-uts", "--unshare-cgroup-try"],
+            (true, true) => &["--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-cgroup-try"],
+            (false, false) => &["--unshare-all"],
+            (false, true) => &["--unshare-all", "--share-net"],
+        };
+        for opt in namespaces.iter().chain(["--die-with-parent", "--new-session"].iter()) {
+            a.push(OsString::from(*opt));
         }
         for p in &self.ro_paths {
             match std::fs::read_link(p) {

@@ -225,17 +225,7 @@ impl WorkerConfig {
                 .args([format!("{uid}:{gid}"), dir.to_string_lossy().into_owned()])
                 .status();
         }
-        let mut argv: Vec<OsString> = Vec::new();
-        if let Some((uid, gid)) = self.priv_drop {
-            argv.push(self.setpriv.clone().into());
-            argv.push("--reuid".into());
-            argv.push(uid.to_string().into());
-            argv.push("--regid".into());
-            argv.push(gid.to_string().into());
-            argv.push("--clear-groups".into());
-        }
-        argv.extend(sb.prefix(&dir, &dir));
-        argv.push(program.into());
+        let mut argv = command_line(&self.setpriv, self.priv_drop, Some(sb), &dir, &dir, program);
         argv.push("--version".into());
         let out = std::process::Command::new(&argv[0])
             .args(&argv[1..])
@@ -255,6 +245,47 @@ impl WorkerConfig {
             Err(format!("{}: {err}", out.status))
         }
     }
+}
+
+/// argv for one TeX tool run. Unprivileged bwrap needs a user namespace,
+/// so the privilege drop wraps it: `setpriv … bwrap … -- program`. A root
+/// worker runs bwrap first (no user namespace) and drops privileges inside
+/// the sandbox: `bwrap … -- setpriv … program`.
+pub fn command_line(
+    setpriv: &str,
+    drop: Option<(u32, u32)>,
+    sandbox: Option<&sandbox::Sandbox>,
+    job_dir: &Path,
+    cwd: &Path,
+    program: &str,
+) -> Vec<OsString> {
+    let setpriv_args = |uid: u32, gid: u32| -> Vec<OsString> {
+        vec![
+            setpriv.into(),
+            "--reuid".into(),
+            uid.to_string().into(),
+            "--regid".into(),
+            gid.to_string().into(),
+            "--clear-groups".into(),
+        ]
+    };
+    let mut argv: Vec<OsString> = Vec::new();
+    match (sandbox, drop) {
+        (Some(sb), Some((uid, gid))) if sb.rootful => {
+            argv.extend(sb.prefix(job_dir, cwd));
+            argv.extend(setpriv_args(uid, gid));
+        }
+        (sb, drop) => {
+            if let Some((uid, gid)) = drop {
+                argv.extend(setpriv_args(uid, gid));
+            }
+            if let Some(sb) = sb {
+                argv.extend(sb.prefix(job_dir, cwd));
+            }
+        }
+    }
+    argv.push(program.into());
+    argv
 }
 
 /// Resolve the `nobody` user to (uid, gid). Returns None when the user does

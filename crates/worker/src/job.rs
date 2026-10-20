@@ -441,26 +441,21 @@ fn spawn_tool(
     drop_privs: bool,
     extra_env: &[(&str, OsString)],
 ) -> Result<tokio::process::Child, String> {
-    // argv: [setpriv … ] [bwrap … --] program args
-    let mut argv: Vec<OsString> = Vec::new();
-    if drop_privs {
-        let (uid, gid) = config
-            .priv_drop
-            .ok_or("privilege drop requested but not configured")?;
-        argv.push(config.setpriv.clone().into());
-        argv.push("--reuid".into());
-        argv.push(uid.to_string().into());
-        argv.push("--regid".into());
-        argv.push(gid.to_string().into());
-        argv.push("--clear-groups".into());
-    }
+    let drop = if drop_privs {
+        Some(
+            config
+                .priv_drop
+                .ok_or("privilege drop requested but not configured")?,
+        )
+    } else {
+        None
+    };
     let is_biber = Path::new(program).file_name().is_some_and(|n| n == "biber");
-    if let Some(sb) = &config.sandbox {
-        if !is_biber || config.sandbox_biber {
-            argv.extend(sb.prefix(job_dir, cwd));
-        }
-    }
-    argv.push(program.into());
+    let sandbox = config
+        .sandbox
+        .as_ref()
+        .filter(|_| !is_biber || config.sandbox_biber);
+    let argv = crate::command_line(&config.setpriv, drop, sandbox, job_dir, cwd, program);
 
     let mut std_cmd = std::process::Command::new(&argv[0]);
     std_cmd.args(&argv[1..]);
