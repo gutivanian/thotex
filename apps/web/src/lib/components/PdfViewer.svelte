@@ -267,7 +267,7 @@
 </script>
 
 <div class="viewer" class:invert>
-	<div class="scroller" bind:this={scroller} onscroll={onScroll} onwheel={onWheel} tabindex="-1">
+	<div class="scroller" bind:this={scroller} onscroll={onScroll} onwheel={onWheel} tabindex="0" role="region" aria-label="PDF pages">
 		{#if status === 'ok'}
 			<div class="pages" style:padding={`${PAD}px`} style:gap={`${GAP}px`}>
 				{#each pages as p, i (i)}

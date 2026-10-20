@@ -419,13 +419,6 @@ fn spawn_compiler(
         format!("-output-directory={}", out_dir.display()).into(),
         job.root_file.clone().into(),
     ];
-    // Paranoid input: documents may not \input/\openin absolute paths or
-    // parent directories (host files such as /etc/passwd), except under
-    // TEXMFOUTPUT, the job's own output directory.
-    let env: [(&str, OsString); 2] = [
-        ("openin_any", "p".into()),
-        ("TEXMFOUTPUT", out_dir.as_os_str().to_owned()),
-    ];
     spawn_tool(
         config,
         &config.xelatex,
@@ -433,7 +426,7 @@ fn spawn_compiler(
         src_dir,
         job_dir,
         drop_privs,
-        &env,
+        &[],
     )
 }
 

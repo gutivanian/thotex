@@ -145,15 +145,13 @@
 			{/if}
 		</div>
 	{:else}
-		<ul class="tree" role="tree" aria-label="Project files">
+		<ul class="tree" aria-label="Project files">
 			{#each rows as row (row.key)}
-				<li role="none" style={`--depth: ${row.depth}`}>
+				<li style={`--depth: ${row.depth}`}>
 					{#if row.kind === 'dir'}
 						<div class="row dir">
 							<button
 								class="row-main"
-								role="treeitem"
-								aria-selected="false"
 								aria-expanded={!collapsed.has(row.path)}
 								onclick={() => toggleDir(row.path)}
 							>
@@ -176,8 +174,7 @@
 						<div class="row file" class:active={row.path === activePath}>
 							<button
 								class="row-main"
-								role="treeitem"
-								aria-selected={row.path === activePath}
+								aria-current={row.path === activePath ? 'true' : undefined}
 								onclick={() => onSelect(row.path)}
 								title={row.path}
 							>

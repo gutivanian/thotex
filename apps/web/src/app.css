@@ -49,7 +49,7 @@
 	--c-accent-solid: oklch(0.5739 0.1499 294.07);
 	--c-accent-fg: oklch(0.99 0.0054 297.73);
 	--c-accent-hover: oklch(0.5138 0.1496 294.16);
-	--c-accent-text: oklch(0.5544 0.1494 294.53);
+	--c-accent-text: oklch(0.48 0.1494 294.53); /* ≥4.5:1 on accent-soft */
 	--c-accent-soft: oklch(0.6337 0.1502 294.36 / 0.16);
 
 	/* Status (text/icon on the matching -soft background) */
