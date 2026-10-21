@@ -655,3 +655,32 @@ export async function listSuggestions(projectId: string): Promise<StoredSuggesti
 	);
 	return r.suggestions ?? [];
 }
+
+// ---- AI help for failed compiles ----
+
+export interface AiFix {
+	file: string;
+	line: number;
+	find: string;
+	replace: string;
+	explanation: string;
+	/** The text to replace was found on that line of the stored file. */
+	applicable: boolean;
+}
+
+export interface AiExplanation {
+	summary: string;
+	fixes: AiFix[];
+	model: string;
+}
+
+export async function aiStatus(): Promise<{ enabled: boolean }> {
+	return request('/api/v1/ai/status');
+}
+
+export async function explainBuild(buildId: string, language: string): Promise<AiExplanation> {
+	return request(`/api/v1/builds/${encodeURIComponent(buildId)}/explain`, {
+		method: 'POST',
+		body: { language }
+	});
+}

@@ -3,15 +3,55 @@
 	import Icon from './Icon.svelte';
 	import type { ParsedLog, LogEntry, LogLevel } from '$lib/latex/logParser';
 	import type { BuildRecord } from '$lib/types';
+	import type { AiExplanation, AiFix } from '$lib/api';
 
 	interface Props {
 		build: BuildRecord | null;
 		parsed: ParsedLog;
 		onJump: (file: string | null, line: number) => void;
 		onClose: () => void;
+		/** AI help is configured on the server. */
+		aiEnabled?: boolean;
+		onExplain?: () => Promise<AiExplanation>;
+		onApplyFix?: (fix: AiFix) => Promise<boolean>;
 	}
 
-	let { build, parsed, onJump, onClose }: Props = $props();
+	let { build, parsed, onJump, onClose, aiEnabled = false, onExplain, onApplyFix }: Props = $props();
+
+	let ai = $state<AiExplanation | null>(null);
+	let aiFor = $state<string | null>(null);
+	let aiBusy = $state(false);
+	let aiError = $state<string | null>(null);
+	let applied = $state<Set<number>>(new Set());
+
+	const failed = $derived(!!build && (build.status === 'FAILED' || parsed.errors.length > 0));
+	// A new build clears the previous answer.
+	$effect(() => {
+		if (build?.id !== aiFor) {
+			ai = null;
+			aiError = null;
+			applied = new Set();
+		}
+	});
+
+	async function explain() {
+		if (!onExplain || !build) return;
+		aiBusy = true;
+		aiError = null;
+		try {
+			ai = await onExplain();
+			aiFor = build.id;
+			applied = new Set();
+		} catch (e) {
+			aiError = e instanceof Error ? e.message : String(e);
+		} finally {
+			aiBusy = false;
+		}
+	}
+
+	async function apply(i: number, fix: AiFix) {
+		if (onApplyFix && (await onApplyFix(fix))) applied = new Set([...applied, i]);
+	}
 
 	let filter = $state<'all' | LogLevel>('all');
 	let showRaw = $state(false);
@@ -71,6 +111,28 @@
 	</div>
 
 	<div class="body">
+		{#if failed && aiEnabled && onExplain}
+			<section class="ai" aria-label="AI help">
+				{#if !ai}
+					<button class="btn" disabled={aiBusy} onclick={() => void explain()}>
+						<Icon name="sparkle" size={14} /> {aiBusy ? 'Asking AI…' : 'Explain with AI'}
+					</button>
+					{#if aiError}<p class="ai-err" role="alert">{aiError}</p>{/if}
+				{:else}
+					<p class="ai-summary">{ai.summary}</p>
+					{#each ai.fixes as f, i (i)}
+						<div class="ai-fix">
+							<div class="ai-where">{f.file}, line {f.line}</div>
+							<div class="ai-diff"><del>{f.find}</del> → <ins>{f.replace}</ins></div>
+							{#if f.explanation}<p class="ai-why">{f.explanation}</p>{/if}
+							{#if f.applicable && onApplyFix}
+								<button class="btn primary" disabled={applied.has(i)} onclick={() => void apply(i, f)}>{applied.has(i) ? 'Applied' : 'Apply fix'}</button>
+							{/if}
+						</div>
+					{/each}
+				{/if}
+			</section>
+		{/if}
 		{#if !build}
 			<p class="empty">No compile has run yet.</p>
 		{:else}
@@ -131,6 +193,53 @@
 </div>
 
 <style>
+	.ai {
+		margin-bottom: 12px;
+		padding: 10px 12px;
+		border: 1px solid var(--c-border);
+		border-left: 3px solid var(--c-accent);
+		border-radius: 8px;
+		background: var(--c-panel);
+		display: grid;
+		gap: 8px;
+	}
+	.ai .btn {
+		justify-self: start;
+	}
+	.ai-summary {
+		margin: 0;
+		white-space: pre-wrap;
+	}
+	.ai-fix {
+		display: grid;
+		gap: 4px;
+		padding-top: 8px;
+		border-top: 1px solid var(--c-border);
+	}
+	.ai-where {
+		font-size: 12px;
+		color: var(--c-muted);
+	}
+	.ai-diff {
+		font-family: var(--font-mono);
+		font-size: 12.5px;
+		overflow-wrap: anywhere;
+	}
+	.ai-diff del {
+		color: var(--c-error);
+	}
+	.ai-diff ins {
+		color: var(--c-success);
+		text-decoration: none;
+	}
+	.ai-why {
+		margin: 0;
+		font-size: 13px;
+	}
+	.ai-err {
+		margin: 0;
+		color: var(--c-error);
+	}
 	.logs {
 		display: flex;
 		flex-direction: column;

@@ -39,6 +39,9 @@
 		synctexInverse,
 		downloadProjectZip,
 		listSuggestions,
+		aiStatus,
+		explainBuild,
+		type AiFix,
 		logout as apiLogout
 	} from '$lib/api';
 	import {
@@ -487,6 +490,7 @@
 			}
 			files = filesResult;
 			me = meResult;
+			void aiStatus().then((r) => (aiEnabled = r.enabled)).catch(() => (aiEnabled = false));
 			void loadComments();
 			void pollChat();
 			loadHistory();
@@ -1057,6 +1061,34 @@
 			gotoLine(editorView, pendingJump);
 			pendingJump = null;
 		}
+	}
+
+	// ---- AI help ----
+	let aiEnabled = $state(false);
+
+	/** Replace `find` with `replace` on the fix's line, through the editor (so live sessions sync it). */
+	async function applyAiFix(fix: AiFix): Promise<boolean> {
+		await openFile(fix.file, fix.line);
+		await tick();
+		const v = editorView;
+		if (!v || activePath !== fix.file || fix.line > v.state.doc.lines) {
+			toast('Could not open the line to fix.', 'error');
+			return false;
+		}
+		const line = v.state.doc.line(fix.line);
+		const at = line.text.indexOf(fix.find);
+		if (at < 0) {
+			toast('That line changed since the AI read it.', 'error');
+			return false;
+		}
+		v.dispatch({
+			changes: { from: line.from + at, to: line.from + at + fix.find.length, insert: fix.replace },
+			selection: { anchor: line.from + at + fix.replace.length },
+			scrollIntoView: true,
+			userEvent: 'input'
+		});
+		toast(`Fixed ${fix.file}, line ${fix.line}`, 'success');
+		return true;
 	}
 
 	// ---- SyncTeX ----
@@ -1994,7 +2026,15 @@
 					</div>
 					<div class="pdf-body">
 						{#if showLogs}
-							<LogsPanel build={logBuild ?? build} parsed={parsedLog} onJump={(f, l) => void jumpToSource(f, l)} onClose={() => (showLogs = false)} />
+							<LogsPanel
+								build={logBuild ?? build}
+								parsed={parsedLog}
+								onJump={(f, l) => void jumpToSource(f, l)}
+								onClose={() => (showLogs = false)}
+								{aiEnabled}
+								onExplain={() => explainBuild((logBuild ?? build)!.id, navigator.language || 'en')}
+								onApplyFix={applyAiFix}
+							/>
 						{:else}
 							<PdfViewer
 								bind:this={pdfViewer}

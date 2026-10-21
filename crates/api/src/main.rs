@@ -8,6 +8,7 @@
 //! or rely on the fallback to /home/hatch/.config/thotex/pg.env (mode 600).
 
 mod access;
+mod ai;
 mod archive;
 mod auth;
 mod builds;
@@ -16,6 +17,7 @@ mod chat;
 mod comments;
 mod error;
 mod files;
+mod git;
 mod github;
 mod history;
 mod projects;
@@ -109,6 +111,8 @@ async fn main() {
         .merge(archive::routes())
         .merge(github::routes())
         .merge(suggestions::routes())
+        .merge(ai::routes())
+        .merge(git::routes())
         // Unknown API paths answer with the JSON envelope, never the SPA.
         .fallback(api_not_found);
 
@@ -116,6 +120,7 @@ async fn main() {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .nest("/api/v1", api)
+        .merge(git::smart_routes())
         .merge(ws_proxy::routes());
 
     // Serve the statically-built SvelteKit SPA (apps/web/build) at every
