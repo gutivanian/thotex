@@ -298,11 +298,19 @@ impl Synctex {
             })
         };
         if let Some((hbox, _)) = best {
-            // The point record nearest horizontally inside that line.
-            let child = nodes
+            // The record that starts closest to the left of the point (the
+            // material clicked on); the end-of-paragraph glue, tagged with the
+            // following source line, only wins past the end of the text.
+            let children: Vec<&Node> = nodes
                 .iter()
                 .filter(|n| n.parent_hbox == Some(hbox) && in_project(*n))
-                .min_by(|a, b| (a.h - x).abs().total_cmp(&(b.h - x).abs()));
+                .collect();
+            let child = children
+                .iter()
+                .filter(|n| n.h <= x)
+                .max_by(|a, b| a.h.total_cmp(&b.h))
+                .or_else(|| children.iter().min_by(|a, b| a.h.total_cmp(&b.h)))
+                .copied();
             if let Some(found) = child.and_then(pick) {
                 return Some(found);
             }
