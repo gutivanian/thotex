@@ -26,8 +26,8 @@ use uuid::Uuid;
 
 use crate::{access::require_read, auth::AuthUser, error::ApiError, AppState};
 
-/// Requests per user per window.
-const RATE_LIMIT: usize = 20;
+/// Requests per user per window (explanations and writing help together).
+const RATE_LIMIT: usize = 60;
 const RATE_WINDOW: Duration = Duration::from_secs(3600);
 /// What the model may see.
 const LOG_TAIL_CHARS: usize = 8_000;
@@ -40,6 +40,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/builds/{build_id}/explain", post(explain))
         .route("/ai/status", axum::routing::get(status))
+        .route("/projects/{id}/ai/assist", post(assist))
 }
 
 struct AiConfig {
@@ -327,6 +328,120 @@ async fn explain(
     Ok(Json(json!({ "data": {
         "summary": parsed["summary"].as_str().unwrap_or("").chars().take(4000).collect::<String>(),
         "fixes": fixes,
+        "model": cfg.model,
+    } })))
+}
+
+// ---- writing assistant ----
+
+const MAX_ASSIST_TEXT: usize = 12_000;
+const MAX_ASSIST_CONTEXT: usize = 6_000;
+
+#[derive(Deserialize)]
+struct AssistRequest {
+    action: String,
+    text: String,
+    #[serde(default)]
+    instruction: Option<String>,
+    /// Surrounding source, to keep terminology consistent (read only).
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+fn assist_task(action: &str, instruction: Option<&str>) -> Result<String, ApiError> {
+    let t = match action {
+        "improve" => "Improve the clarity, flow and style of the text.",
+        "grammar" => "Fix spelling, grammar and punctuation only; change nothing else.",
+        "shorten" => "Make the text more concise without losing meaning.",
+        "expand" => "Expand the text with more explanation and detail, in the same voice.",
+        "formal" => "Rewrite the text in a formal academic register.",
+        "simplify" => "Rewrite the text in simpler words for a general reader.",
+        "translate_en" => "Translate the text into English.",
+        "translate_id" => "Translate the text into Indonesian (Bahasa Indonesia).",
+        "custom" => {
+            let i = instruction.map(str::trim).filter(|i| !i.is_empty()).ok_or_else(|| {
+                ApiError::bad_request("INSTRUCTION_REQUIRED", "describe what to do with the text")
+            })?;
+            return Ok(format!("Apply this instruction to the text: {}", i.chars().take(500).collect::<String>()));
+        }
+        "ask" => {
+            let i = instruction.map(str::trim).filter(|i| !i.is_empty()).ok_or_else(|| {
+                ApiError::bad_request("INSTRUCTION_REQUIRED", "type a question")
+            })?;
+            return Ok(format!("Answer this question about the text: {}", i.chars().take(500).collect::<String>()));
+        }
+        _ => return Err(ApiError::bad_request("INVALID_ACTION", "unknown action")),
+    };
+    Ok(t.to_string())
+}
+
+const ASSIST_SYSTEM: &str = "You are a writing assistant inside a LaTeX editor. \
+The user's text is LaTeX source. Keep every LaTeX command, environment, math, \\label, \\ref and \\cite exactly as it is \
+(only change the prose around them), keep line breaks where sensible, and never wrap the answer in code fences. \
+When asked to rewrite, reply with ONLY the rewritten LaTeX text. When asked a question, reply with a short plain answer.";
+
+async fn assist(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    Json(req): Json<AssistRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_read(&state, auth.user_id, project_id).await?;
+    let task = assist_task(&req.action, req.instruction.as_deref())?;
+    if req.text.trim().is_empty() || req.text.chars().count() > MAX_ASSIST_TEXT {
+        return Err(ApiError::bad_request("INVALID_TEXT", format!("select 1-{MAX_ASSIST_TEXT} characters of text")));
+    }
+    let cfg = config().ok_or_else(|| {
+        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "AI_NOT_CONFIGURED", "AI help is not configured on this server")
+    })?;
+    if !allow(auth.user_id) {
+        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "AI_RATE_LIMITED", "too many AI requests; try again later"));
+    }
+    let language = req
+        .language
+        .as_deref()
+        .filter(|l| l.len() <= 20 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .unwrap_or("en");
+    let context: String = req.context.as_deref().unwrap_or("").chars().take(MAX_ASSIST_CONTEXT).collect();
+    let user_msg = format!(
+        "Task: {task}\nInterface language for any explanation (BCP 47): {language}\n\n--- surrounding source (for context, do not rewrite) ---\n{context}\n\n--- text ---\n{}",
+        req.text
+    );
+    let resp = http()
+        .post(format!("{}/chat/completions", cfg.base))
+        .bearer_auth(&cfg.key)
+        .json(&json!({
+            "model": cfg.model,
+            "stream": false,
+            "temperature": 0.4,
+            "messages": [
+                { "role": "system", "content": ASSIST_SYSTEM },
+                { "role": "user", "content": user_msg },
+            ],
+        }))
+        .send()
+        .await
+        .map_err(|e| {
+            eprintln!("ai: assist request failed: {}", e.without_url());
+            ApiError::new(StatusCode::BAD_GATEWAY, "AI_UNREACHABLE", "the AI service did not answer")
+        })?;
+    let code = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !code.is_success() {
+        return Err(ApiError::new(StatusCode::BAD_GATEWAY, "AI_ERROR", format!("the AI service answered HTTP {}", code.as_u16())));
+    }
+    let mut text = answer_text(&body)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "AI_ERROR", "the AI service sent no answer"))?;
+    // Some models still fence the answer.
+    if let Some(inner) = text.trim().strip_prefix("```").and_then(|t| t.rsplit_once("```")).map(|(a, _)| a.to_string()) {
+        text = inner.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or(inner);
+    }
+    Ok(Json(json!({ "data": {
+        "action": req.action,
+        "text": text.trim_end().to_string(),
+        "replaces_selection": req.action != "ask",
         "model": cfg.model,
     } })))
 }

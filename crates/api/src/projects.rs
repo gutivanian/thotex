@@ -51,6 +51,12 @@ struct ProjectDto {
     max_active_builds: i32,
     /// Main document shared by all collaborators (None: client default).
     root_file: Option<String>,
+    /// The caller archived it (personal).
+    archived: bool,
+    /// The caller moved it to the trash (personal).
+    trashed: bool,
+    /// The caller's tags on it.
+    tags: Vec<Uuid>,
 }
 
 type ProjectRow = (
@@ -66,6 +72,9 @@ type ProjectRow = (
     i32,
     i32,
     Option<String>,
+    bool,
+    bool,
+    Vec<Uuid>,
 );
 
 fn to_dto(r: ProjectRow) -> ProjectDto {
@@ -82,6 +91,9 @@ fn to_dto(r: ProjectRow) -> ProjectDto {
         compile_timeout_secs: r.9,
         max_active_builds: r.10,
         root_file: r.11,
+        archived: r.12,
+        trashed: r.13,
+        tags: r.14,
     }
 }
 
@@ -95,10 +107,16 @@ const PROJECT_SELECT: &str = "
            COALESCE(to_jsonb(p) ->> 'engine', 'xelatex'),
            COALESCE((to_jsonb(p) ->> 'compile_timeout_secs')::int, 120),
            COALESCE((to_jsonb(p) ->> 'max_active_builds')::int, 2),
-           to_jsonb(p) ->> 'root_file'
+           to_jsonb(p) ->> 'root_file',
+           COALESCE(s.archived, false),
+           s.trashed_at IS NOT NULL,
+           COALESCE((SELECT array_agg(pt.tag_id) FROM project_tags pt
+                     JOIN tags t ON t.id = pt.tag_id
+                     WHERE pt.project_id = p.id AND t.user_id = $1), '{}'::uuid[])
     FROM projects p
     JOIN users u ON u.id = p.owner_id
-    LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = $1";
+    LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = $1
+    LEFT JOIN user_project_state s ON s.project_id = p.id AND s.user_id = $1";
 
 async fn list_projects(
     State(state): State<AppState>,

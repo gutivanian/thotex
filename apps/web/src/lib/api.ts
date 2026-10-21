@@ -417,12 +417,13 @@ export async function createBuild(
 	projectId: string,
 	root_file: string,
 	engine: string,
-	clean = false
+	clean = false,
+	draft = false
 ): Promise<CreateBuildResult> {
-	return request<CreateBuildResult>(
-		`/api/v1/projects/${encodeURIComponent(projectId)}/builds`,
-		{ method: 'POST', body: clean ? { root_file, engine, clean } : { root_file, engine } }
-	);
+	const body: Record<string, unknown> = { root_file, engine };
+	if (clean) body.clean = true;
+	if (draft) body.draft = true;
+	return request<CreateBuildResult>(`/api/v1/projects/${encodeURIComponent(projectId)}/builds`, { method: 'POST', body });
 }
 
 // ---- SyncTeX ----
@@ -737,4 +738,173 @@ export async function compareBranch(projectId: string, name: string): Promise<{ 
 
 export async function mergeBranch(projectId: string, name: string): Promise<PullResult & { merged: boolean }> {
 	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/branches/merge`, { method: 'POST', body: { name } });
+}
+
+// ---- Dashboard: tags, archive, trash, copies ----
+
+export interface Tag {
+	id: string;
+	name: string;
+	color: string;
+	projects?: number;
+}
+
+export async function listTags(): Promise<Tag[]> {
+	return (await request<{ tags: Tag[] }>('/api/v1/tags')).tags;
+}
+
+export async function createTag(name: string, color = ''): Promise<Tag> {
+	return request('/api/v1/tags', { method: 'POST', body: { name, color } });
+}
+
+export async function updateTag(id: string, patch: { name?: string; color?: string }): Promise<Tag> {
+	return request(`/api/v1/tags/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch });
+}
+
+export async function deleteTag(id: string): Promise<void> {
+	await request(`/api/v1/tags/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function setProjectTag(tagId: string, projectId: string, on: boolean): Promise<void> {
+	await request(`/api/v1/tags/${encodeURIComponent(tagId)}/projects/${encodeURIComponent(projectId)}`, { method: on ? 'PUT' : 'DELETE' });
+}
+
+export async function archiveProject(id: string, archived: boolean): Promise<void> {
+	await request(`/api/v1/projects/${encodeURIComponent(id)}/archive`, { method: 'POST', body: { archived } });
+}
+
+export async function trashProject(id: string, trashed: boolean): Promise<void> {
+	await request(`/api/v1/projects/${encodeURIComponent(id)}/trash`, { method: 'POST', body: { trashed } });
+}
+
+export async function copyProject(id: string, name?: string): Promise<{ id: string; name: string; files: number }> {
+	return request(`/api/v1/projects/${encodeURIComponent(id)}/copy`, { method: 'POST', body: name ? { name } : {} });
+}
+
+// ---- References ----
+
+export interface RefResult {
+	id: string;
+	title: string;
+	authors: string[];
+	year: number | null;
+	venue: string;
+	doi: string;
+	key: string;
+	bibtex: string;
+}
+
+export async function searchRefs(q: string, page = 1): Promise<{ results: RefResult[]; count: number }> {
+	return request('/api/v1/refs/search', { query: { q, page: String(page) } });
+}
+
+export async function bibtexFor(id: { doi?: string; arxiv?: string; openalex?: string }): Promise<{ key: string | null; bibtex: string }> {
+	const query: Record<string, string> = {};
+	for (const [k, v] of Object.entries(id)) if (v) query[k] = v;
+	return request('/api/v1/refs/bibtex', { query });
+}
+
+const ZOTERO_KEY = 'thotex_zotero_key';
+const MENDELEY_KEY = 'thotex_mendeley_token';
+
+function stored(k: string): string | null {
+	try {
+		return localStorage.getItem(k);
+	} catch {
+		return null;
+	}
+}
+
+export function getZoteroKey(): string | null {
+	return stored(ZOTERO_KEY);
+}
+
+export function setZoteroKey(v: string | null): void {
+	try {
+		if (v) localStorage.setItem(ZOTERO_KEY, v);
+		else localStorage.removeItem(ZOTERO_KEY);
+	} catch {
+		/* storage unavailable */
+	}
+}
+
+export function getMendeleyToken(): string | null {
+	return stored(MENDELEY_KEY);
+}
+
+export function forgetMendeley(): void {
+	try {
+		localStorage.removeItem(MENDELEY_KEY);
+	} catch {
+		/* storage unavailable */
+	}
+}
+
+export async function zoteroCollections(group?: string): Promise<{ library: string; collections: { key: string; name: string; items: number }[] }> {
+	return request('/api/v1/refs/zotero/collections', { query: group ? { group } : {}, headers: { 'X-Zotero-Key': getZoteroKey() ?? '' } });
+}
+
+export async function zoteroItems(opts: { group?: string; collection?: string; q?: string }): Promise<{ bibtex: string; entries: number }> {
+	const query: Record<string, string> = {};
+	for (const [k, v] of Object.entries(opts)) if (v) query[k] = v;
+	return request('/api/v1/refs/zotero/items', { query, headers: { 'X-Zotero-Key': getZoteroKey() ?? '' } });
+}
+
+export async function mendeleyStatus(): Promise<{ configured: boolean }> {
+	return request('/api/v1/refs/mendeley/status');
+}
+
+export async function mendeleyAuthorizeUrl(): Promise<{ url: string }> {
+	return request('/api/v1/refs/mendeley/authorize');
+}
+
+export async function mendeleyDocuments(): Promise<{ bibtex: string; entries: number }> {
+	return request('/api/v1/refs/mendeley/documents', { headers: { 'X-Mendeley-Token': getMendeleyToken() ?? '' } });
+}
+
+// ---- Linked files ----
+
+export interface LinkedFile {
+	path: string;
+	source_kind: 'url' | 'project_file' | 'project_output';
+	source_url: string | null;
+	source_project: string | null;
+	source_path: string | null;
+	refreshed_at: string | null;
+}
+
+export async function listLinkedFiles(projectId: string): Promise<LinkedFile[]> {
+	return (await request<{ linked: LinkedFile[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/linked-files`)).linked;
+}
+
+export async function createLinkedFile(
+	projectId: string,
+	body: { path: string; url?: string; source_project?: string; source_path?: string; output?: boolean }
+): Promise<{ path: string }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/linked-files`, { method: 'POST', body });
+}
+
+export async function refreshLinkedFile(projectId: string, path: string): Promise<void> {
+	await request(`/api/v1/projects/${encodeURIComponent(projectId)}/linked-files/refresh`, { method: 'POST', body: { path } });
+}
+
+// ---- AI writing assistant ----
+
+export type AssistAction =
+	| 'improve'
+	| 'grammar'
+	| 'shorten'
+	| 'expand'
+	| 'formal'
+	| 'simplify'
+	| 'translate_en'
+	| 'translate_id'
+	| 'custom'
+	| 'ask';
+
+export async function aiAssist(
+	projectId: string,
+	body: { action: AssistAction; text: string; instruction?: string; context?: string; language?: string }
+): Promise<{ text: string; replaces_selection: boolean }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/ai/assist`, { method: 'POST', body });
 }

@@ -9,7 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync", "net"] }
 tower-http = { version = "0.6", features = ["cors", "fs"] }
 tokio-tungstenite = "0.26"
 futures-util = "0.3"

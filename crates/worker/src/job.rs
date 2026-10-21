@@ -39,6 +39,8 @@ pub struct ClaimedJob {
     pub root_file: String,
     /// "Recompile from scratch": drop the project's compile cache first.
     pub clean: bool,
+    /// Draft mode: graphics drawn as boxes (faster), via graphicx's draft option.
+    pub draft: bool,
 }
 
 /// Where a build runs. Projects compile in a persistent per-project directory
@@ -114,7 +116,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     let out_dir = ws.out();
     // Engine or main document changed, or a clean build was asked for: the
     // previous outputs do not apply.
-    let meta = format!("engine={}\nroot={}\n", job.engine, job.root_file);
+    let meta = format!("engine={}\nroot={}\ndraft={}\n", job.engine, job.root_file, job.draft);
     let meta_path = job_dir.join("cache.meta");
     let previous_meta = tokio::fs::read_to_string(&meta_path).await.ok();
     let cache_note = if job.clean {
@@ -540,14 +542,31 @@ fn spawn_compiler(
     job_dir: &Path,
     drop_privs: bool,
 ) -> Result<tokio::process::Child, String> {
-    let args: Vec<OsString> = vec![
+    let mut args: Vec<OsString> = vec![
         "-interaction=nonstopmode".into(),
         "-halt-on-error".into(),
         // PDF <-> source positions for the editor's SyncTeX jumps.
         "-synctex=1".into(),
         format!("-output-directory={}", out_dir.display()).into(),
-        job.root_file.clone().into(),
     ];
+    if job.draft {
+        // Same output name as a normal build; graphicx draws boxes instead
+        // of loading images.
+        let stem = Path::new(&job.root_file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("main");
+        args.push(format!("-jobname={stem}").into());
+        args.push(
+            format!(
+                "\\PassOptionsToPackage{{draft}}{{graphicx}}\\PassOptionsToPackage{{draft}}{{graphics}}\\input{{{}}}",
+                job.root_file
+            )
+            .into(),
+        );
+    } else {
+        args.push(job.root_file.clone().into());
+    }
     spawn_tool(
         config,
         engine_bin,

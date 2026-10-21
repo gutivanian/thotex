@@ -15,6 +15,7 @@
 			title: 'Compile & files',
 			rows: [
 				['Recompile', [mod, 'Enter']],
+				['Command palette', [mod, 'K']],
 				['Save file', [mod, 'S']],
 				['Toggle file tree', [mod, 'Shift', 'E']],
 				['Focus mode (editor only)', [mod, 'Shift', 'M']],

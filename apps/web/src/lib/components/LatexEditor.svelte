@@ -41,6 +41,8 @@
 	import { wrap, toggleComment } from '$lib/latex/commands';
 	import { spellCheck } from '$lib/spell/spell';
 	import { visualMode } from '$lib/latex/visual';
+	import { refCompletion, EMPTY_INDEX, type RefIndex } from '$lib/latex/refs';
+	import { richPaste } from '$lib/latex/paste';
 
 	interface Props {
 		/** Document text. The editor adopts external changes (e.g. file switch). */
@@ -69,6 +71,8 @@
 		spellLanguage?: string;
 		/** Visual editor (rendered LaTeX). */
 		visual?: boolean;
+		/** Labels and bibliography keys for \\cite / \\ref completion. */
+		refIndex?: () => RefIndex;
 	}
 
 	let {
@@ -84,7 +88,8 @@
 		highlights = [],
 		onHighlightClick,
 		spellLanguage = 'off',
-		visual = false
+		visual = false,
+		refIndex = () => EMPTY_INDEX
 	}: Props = $props();
 
 	let host = $state<HTMLDivElement | null>(null);
@@ -253,6 +258,7 @@
 				markConf.of(markExt(highlights)),
 				spellConf.of(/\.tex$/i.test(fileName) ? spellCheck(spellLanguage) : []),
 				visualConf.of(/\.tex$/i.test(fileName) ? visualMode(visual) : []),
+				/\.tex$/i.test(fileName) ? [refCompletion(() => refIndex()), richPaste()] : [],
 				EditorView.domEventHandlers({
 					click: (e) => {
 						const el = (e.target as HTMLElement | null)?.closest?.('[data-thread]');

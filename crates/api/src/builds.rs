@@ -49,6 +49,9 @@ struct CreateBuildRequest {
     /// Drop the project's compile cache first ("Recompile from scratch").
     #[serde(default)]
     clean: bool,
+    /// Draft mode: images drawn as boxes, for a faster compile.
+    #[serde(default)]
+    draft: bool,
 }
 
 #[derive(Serialize)]
@@ -69,6 +72,8 @@ struct BuildStatusDto {
     cached: Option<bool>,
     /// Requested as "Recompile from scratch".
     clean: bool,
+    /// Compiled in draft mode.
+    draft: bool,
 }
 
 type BuildRow = (
@@ -86,6 +91,7 @@ type BuildRow = (
     Option<String>,        // artifact_url (Cloudinary CDN; None = serve local)
     Option<bool>,          // cached
     bool,                  // clean
+    bool,                  // draft
 );
 
 /// Fetch a build only if the caller can access its project (any role).
@@ -98,7 +104,7 @@ async fn owned_build(
     let row: Option<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
                 b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url,
-                b.cached, b.clean
+                b.cached, b.clean, b.draft
          FROM builds b
          JOIN projects p ON p.id = b.project_id
          WHERE b.id = $1
@@ -129,6 +135,7 @@ fn to_dto(row: &BuildRow) -> BuildStatusDto {
         artifact_available: row.10.is_some() || row.11.is_some(),
         cached: row.12,
         clean: row.13,
+        draft: row.14,
     }
 }
 
@@ -171,8 +178,8 @@ async fn create_build(
              WHERE project_id = $1
                AND status IN ('QUEUED', 'PREPARING', 'RUNNING')
          )
-         INSERT INTO builds (project_id, engine, root_file, clean)
-         SELECT $1, $2, $3, $5 FROM active WHERE active.n < $4
+         INSERT INTO builds (project_id, engine, root_file, clean, draft)
+         SELECT $1, $2, $3, $5, $6 FROM active WHERE active.n < $4
          RETURNING id, status",
     )
     .bind(project_id)
@@ -180,6 +187,7 @@ async fn create_build(
     .bind(&root_file)
     .bind(i64::from(max_active))
     .bind(body.clean)
+    .bind(body.draft)
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -217,7 +225,7 @@ async fn list_builds(
     let rows: Vec<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
                 ''::text AS log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url,
-                b.cached, b.clean
+                b.cached, b.clean, b.draft
          FROM builds b
          WHERE b.project_id = $1
          ORDER BY b.created_at DESC",

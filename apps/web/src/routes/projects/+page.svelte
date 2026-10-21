@@ -17,6 +17,15 @@
 		githubImport,
 		githubRepos,
 		getGithubToken,
+		listTags,
+		createTag,
+		updateTag,
+		deleteTag,
+		setProjectTag,
+		archiveProject,
+		trashProject,
+		copyProject,
+		type Tag,
 		logout as apiLogout
 	} from '$lib/api';
 	import type { Me, Project } from '$lib/types';
@@ -26,6 +35,7 @@
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import GithubToken from '$lib/components/GithubToken.svelte';
+	import McpDialog from '$lib/components/McpDialog.svelte';
 	import type { GithubRepo } from '$lib/types';
 
 	let projects = $state<Project[]>([]);
@@ -33,7 +43,12 @@
 	let error = $state<string | null>(null);
 	let query = $state('');
 	let sortKey = $state<'name' | 'updated_at'>('updated_at');
-	let view = $state<'all' | 'mine' | 'shared'>('all');
+	let view = $state<string>('all');
+	let tags = $state<Tag[]>([]);
+	let tagDialog = $state<{ tag: Tag | null; name: string; color: string } | null>(null);
+	let copying = $state<Project | null>(null);
+	let copyName = $state('');
+	const TAG_COLORS = ['#1f53aa', '#1d6a00', '#912964', '#8b7b00', '#008d87', '#6b6cd0', '#c14d66', '#b26bb1'];
 	let me = $state<Me | null>(null);
 
 	// Rename / delete / profile dialogs
@@ -41,6 +56,7 @@
 	let renameValue = $state('');
 	let deleting = $state<Project | null>(null);
 	let showProfile = $state(false);
+	let showMcp = $state(false);
 	let profileName = $state('');
 	let sortDir = $state<'asc' | 'desc'>('desc');
 	const email = getEmail();
@@ -166,6 +182,7 @@
 		try {
 			projects = await listProjects();
 			me = await getMe().catch(() => null);
+			tags = await listTags().catch(() => []);
 		} catch (e) {
 			if (!sessionExpired(e)) error = errMsg(e);
 		} finally {
@@ -242,6 +259,43 @@
 		}
 	}
 
+	async function run(fn: () => Promise<unknown>) {
+		try {
+			await fn();
+			await load();
+		} catch (e) {
+			if (!sessionExpired(e)) error = errMsg(e);
+		}
+	}
+
+	async function saveTag() {
+		const d = tagDialog;
+		if (!d || !d.name.trim()) return;
+		await run(() => (d.tag ? updateTag(d.tag.id, { name: d.name.trim(), color: d.color }) : createTag(d.name.trim(), d.color)));
+		tagDialog = null;
+	}
+
+	async function doCopy() {
+		const p = copying;
+		if (!p) return;
+		try {
+			const c = await copyProject(p.id, copyName.trim() || undefined);
+			copying = null;
+			goto(`/projects/${encodeURIComponent(c.id)}`);
+		} catch (e) {
+			if (!sessionExpired(e)) error = errMsg(e);
+		}
+	}
+
+	function tagMenu(p: Project): MenuItem[] {
+		const items: MenuItem[] = tags.map((t) => ({
+			label: t.name,
+			checked: (p.tags ?? []).includes(t.id),
+			onSelect: () => void run(() => setProjectTag(t.id, p.id, !(p.tags ?? []).includes(t.id)))
+		}));
+		return [...items, ...(items.length ? [{ kind: 'separator' } as MenuItem] : []), { label: 'New tag…', onSelect: () => (tagDialog = { tag: null, name: '', color: TAG_COLORS[tags.length % TAG_COLORS.length] }) }];
+	}
+
 	function downloadZip(p: Project) {
 		void downloadProjectZip(p.id, p.name).catch((e) => {
 			if (!sessionExpired(e)) error = errMsg(e);
@@ -250,15 +304,35 @@
 
 	function rowMenu(p: Project): MenuItem[] {
 		const zip: MenuItem = { label: 'Download ZIP', icon: 'download', onSelect: () => downloadZip(p) };
+		const copy: MenuItem = { label: 'Make a copy', icon: 'copy', onSelect: () => ((copying = p), (copyName = `${p.name} (Copy)`)) };
+		const organize: MenuItem[] = p.trashed
+			? [{ label: 'Restore', icon: 'refresh', onSelect: () => void run(() => trashProject(p.id, false)) }]
+			: [
+					{ label: 'Tags', icon: 'hash', submenu: tagMenu(p) },
+					p.archived
+						? { label: 'Unarchive', icon: 'archive', onSelect: () => void run(() => archiveProject(p.id, false)) }
+						: { label: 'Archive', icon: 'archive', onSelect: () => void run(() => archiveProject(p.id, true)) },
+					{ label: 'Move to trash', icon: 'trash', onSelect: () => void run(() => trashProject(p.id, true)) }
+				];
 		if (p.role === 'owner') {
 			return [
 				{ label: 'Rename', icon: 'edit', onSelect: () => ((renaming = p), (renameValue = p.name)) },
+				copy,
 				zip,
 				{ kind: 'separator' },
-				{ label: 'Delete', icon: 'trash', onSelect: () => (deleting = p) }
+				...organize,
+				{ kind: 'separator' },
+				{ label: p.trashed ? 'Delete forever' : 'Delete', icon: 'trash', onSelect: () => (deleting = p) }
 			];
 		}
-		return [zip, { kind: 'separator' }, { label: 'Leave project', icon: 'logout', onSelect: () => (deleting = p) }];
+		return [copy, zip, { kind: 'separator' }, ...organize, { kind: 'separator' }, { label: 'Leave project', icon: 'logout', onSelect: () => (deleting = p) }];
+	}
+
+	function tagItems(t: Tag): MenuItem[] {
+		return [
+			{ label: 'Rename / color', icon: 'edit', onSelect: () => (tagDialog = { tag: t, name: t.name, color: t.color || TAG_COLORS[0] }) },
+			{ label: 'Delete tag', icon: 'trash', onSelect: () => void run(() => deleteTag(t.id)) }
+		];
 	}
 
 	function owner(p: Project): string {
@@ -288,9 +362,14 @@
 
 	const visible = $derived.by(() => {
 		const q = query.trim().toLowerCase();
-		const scoped = projects.filter((p) =>
-			view === 'mine' ? (p.role ?? 'owner') === 'owner' : view === 'shared' ? p.role && p.role !== 'owner' : true
-		);
+		const scoped = projects.filter((p) => {
+			if (view === 'trash') return !!p.trashed;
+			if (p.trashed) return false;
+			if (view === 'archived') return !!p.archived;
+			if (view.startsWith('tag:')) return (p.tags ?? []).includes(view.slice(4));
+			if (p.archived) return false;
+			return view === 'mine' ? (p.role ?? 'owner') === 'owner' : view === 'shared' ? !!p.role && p.role !== 'owner' : true;
+		});
 		const list = q ? scoped.filter((p) => p.name.toLowerCase().includes(q)) : [...scoped];
 		list.sort((a, b) => {
 			const av = sortKey === 'name' ? a.name.toLowerCase() : (a.updated_at ?? a.created_at ?? '');
@@ -315,7 +394,10 @@
 		{ label: 'Import from GitHub', icon: 'git-branch', onSelect: openGithub }
 	];
 
-	const sharedCount = $derived(projects.filter((p) => p.role && p.role !== 'owner').length);
+	const active = $derived(projects.filter((p) => !p.trashed && !p.archived));
+	const sharedCount = $derived(active.filter((p) => p.role && p.role !== 'owner').length);
+	const archivedCount = $derived(projects.filter((p) => p.archived && !p.trashed).length);
+	const trashCount = $derived(projects.filter((p) => p.trashed).length);
 
 	const accountItems = $derived<MenuItem[]>([
 		{ kind: 'heading', label: me?.display_name ? `${me.display_name} · ${email ?? ''}` : (email ?? 'Signed in') },
@@ -327,6 +409,7 @@
 				showProfile = true;
 			}
 		},
+		{ label: 'Connect AI assistant (MCP)', icon: 'sparkle', onSelect: () => (showMcp = true) },
 		{ label: 'Sign out', icon: 'logout', onSelect: () => void logout() }
 	]);
 
@@ -344,9 +427,27 @@
 			{#snippet trigger()}<Icon name="plus" /> New project{/snippet}
 		</Menu>
 		<nav aria-label="Project lists">
-			<button class="nav-item" class:active={view === 'all'} aria-current={view === 'all' ? 'page' : undefined} onclick={() => (view = 'all')}><Icon name="grid" /> All projects <span class="n">{projects.length}</span></button>
-			<button class="nav-item" class:active={view === 'mine'} aria-current={view === 'mine' ? 'page' : undefined} onclick={() => (view = 'mine')}><Icon name="file-text" /> Your projects <span class="n">{projects.length - sharedCount}</span></button>
+			<button class="nav-item" class:active={view === 'all'} aria-current={view === 'all' ? 'page' : undefined} onclick={() => (view = 'all')}><Icon name="grid" /> All projects <span class="n">{active.length}</span></button>
+			<button class="nav-item" class:active={view === 'mine'} aria-current={view === 'mine' ? 'page' : undefined} onclick={() => (view = 'mine')}><Icon name="file-text" /> Your projects <span class="n">{active.length - sharedCount}</span></button>
 			<button class="nav-item" class:active={view === 'shared'} aria-current={view === 'shared' ? 'page' : undefined} onclick={() => (view = 'shared')}><Icon name="users" /> Shared with you <span class="n">{sharedCount}</span></button>
+			<button class="nav-item" class:active={view === 'archived'} aria-current={view === 'archived' ? 'page' : undefined} onclick={() => (view = 'archived')}><Icon name="archive" /> Archived <span class="n">{archivedCount}</span></button>
+			<button class="nav-item" class:active={view === 'trash'} aria-current={view === 'trash' ? 'page' : undefined} onclick={() => (view = 'trash')}><Icon name="trash" /> Trash <span class="n">{trashCount}</span></button>
+			<div class="tags-head">
+				<span>Tags</span>
+				<button class="icon-btn" aria-label="New tag" title="New tag" onclick={() => (tagDialog = { tag: null, name: '', color: TAG_COLORS[tags.length % TAG_COLORS.length] })}><Icon name="plus" size={14} /></button>
+			</div>
+			{#each tags as tg (tg.id)}
+				<div class="tag-row">
+					<button class="nav-item tag-item" class:active={view === `tag:${tg.id}`} aria-current={view === `tag:${tg.id}` ? 'page' : undefined} onclick={() => (view = `tag:${tg.id}`)}>
+						<span class="dot" style:background={tg.color || 'var(--c-muted)'} aria-hidden="true"></span>
+						<span class="tname">{tg.name}</span>
+						<span class="n">{projects.filter((p) => !p.trashed && (p.tags ?? []).includes(tg.id)).length}</span>
+					</button>
+					<Menu items={tagItems(tg)} label={`Tag ${tg.name} options`} align="end" triggerClass="icon-btn">
+						{#snippet trigger()}<Icon name="more" size={13} />{/snippet}
+					</Menu>
+				</div>
+			{/each}
 		</nav>
 		<span class="grow"></span>
 		<div class="side-foot">
@@ -428,6 +529,9 @@
 							<Icon name={p.role && p.role !== 'owner' ? 'users' : 'file-text'} class="ficon" />
 							<span class="pname">{p.name}</span>
 							{#if p.role === 'viewer'}<span class="pill muted">view only</span>{/if}
+							{#each tags.filter((t) => (p.tags ?? []).includes(t.id)) as t (t.id)}
+								<span class="tag-chip" style:--tc={t.color || 'var(--c-muted)'}>{t.name}</span>
+							{/each}
 						</a>
 						<span class="owner owner-col" role="cell">{owner(p)}</span>
 						<span class="date" role="cell">{created(p)}</span>
@@ -438,7 +542,7 @@
 						</span>
 					</div>
 				{:else}
-					<p class="none">No projects match “{query}”.</p>
+					<p class="none">{query ? `No projects match “${query}”.` : view === 'trash' ? 'Trash is empty.' : view === 'archived' ? 'No archived projects.' : 'No projects here.'}</p>
 				{/each}
 			</div>
 			<p class="count">Showing {visible.length} of {projects.length} project{projects.length === 1 ? '' : 's'}</p>
@@ -539,6 +643,47 @@
 	{/snippet}
 </Modal>
 
+<McpDialog open={showMcp} onClose={() => (showMcp = false)} onSessionError={sessionExpired} />
+
+<Modal open={copying !== null} title="Make a copy" onClose={() => (copying = null)} width="420px">
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			void doCopy();
+		}}
+	>
+		<label for="cname">New project name</label>
+		<input id="cname" class="field" bind:value={copyName} autocomplete="off" maxlength="200" />
+	</form>
+	{#snippet footer()}
+		<button class="btn" onclick={() => (copying = null)}>Cancel</button>
+		<button class="btn primary" disabled={!copyName.trim()} onclick={() => void doCopy()}>Copy</button>
+	{/snippet}
+</Modal>
+
+<Modal open={tagDialog !== null} title={tagDialog?.tag ? 'Edit tag' : 'New tag'} onClose={() => (tagDialog = null)} width="380px">
+	{#if tagDialog}
+		<form
+			onsubmit={(e) => {
+				e.preventDefault();
+				void saveTag();
+			}}
+		>
+			<label for="tname">Tag name</label>
+			<input id="tname" class="field" bind:value={tagDialog.name} maxlength="50" autocomplete="off" />
+			<div class="swatches" role="radiogroup" aria-label="Tag color">
+				{#each TAG_COLORS as c (c)}
+					<button type="button" role="radio" aria-checked={tagDialog.color === c} aria-label={c} class="swatch" class:on={tagDialog.color === c} style:background={c} onclick={() => tagDialog && (tagDialog.color = c)}></button>
+				{/each}
+			</div>
+		</form>
+	{/if}
+	{#snippet footer()}
+		<button class="btn" onclick={() => (tagDialog = null)}>Cancel</button>
+		<button class="btn primary" disabled={!tagDialog?.name.trim()} onclick={() => void saveTag()}>Save</button>
+	{/snippet}
+</Modal>
+
 <Modal open={renaming !== null} title="Rename project" onClose={() => (renaming = null)} width="420px">
 	<form
 		onsubmit={(e) => {
@@ -585,6 +730,65 @@
 </Modal>
 
 <style>
+	.tags-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		margin: 14px 4px 4px 10px;
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		color: var(--c-muted);
+	}
+	.tag-row {
+		display: flex;
+		align-items: center;
+	}
+	.tag-item {
+		flex: 1;
+		min-width: 0;
+	}
+	.tname {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		text-align: left;
+	}
+	.dot {
+		width: 9px;
+		height: 9px;
+		border-radius: 50%;
+		flex: none;
+	}
+	.tag-chip {
+		margin-left: 6px;
+		padding: 0 7px;
+		border-radius: 999px;
+		font-size: 11px;
+		line-height: 18px;
+		color: var(--tc);
+		border: 1px solid color-mix(in oklch, var(--tc) 50%, transparent);
+		white-space: nowrap;
+	}
+	.swatches {
+		display: flex;
+		gap: 8px;
+		margin-top: 12px;
+		flex-wrap: wrap;
+	}
+	.swatch {
+		width: 24px;
+		height: 24px;
+		border-radius: 50%;
+		border: 2px solid transparent;
+		cursor: pointer;
+	}
+	.swatch.on {
+		border-color: var(--c-fg);
+	}
 	.drop {
 		display: flex;
 		align-items: center;

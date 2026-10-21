@@ -34,6 +34,10 @@ export interface Project {
 	max_active_builds?: number;
 	/** Main document shared by all collaborators (null: client default). */
 	root_file?: string | null;
+	/** Personal: archived / in the trash / tag ids. */
+	archived?: boolean;
+	trashed?: boolean;
+	tags?: string[];
 }
 
 export type TexEngine = 'xelatex' | 'pdflatex' | 'lualatex';
@@ -127,6 +131,8 @@ export interface BuildRecord {
 	cached?: boolean | null;
 	/** Requested as "Recompile from scratch". */
 	clean?: boolean;
+	/** Compiled in draft mode (images as boxes). */
+	draft?: boolean;
 }
 
 /** A rectangle in a PDF page, in PDF points from the top-left corner. */

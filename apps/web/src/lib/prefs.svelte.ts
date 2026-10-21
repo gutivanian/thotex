@@ -23,6 +23,8 @@ export interface Prefs {
 	spellLanguage: SpellLanguage;
 	/** Visual editor: render LaTeX markup and math in the editor. */
 	visualMode: boolean;
+	/** Draft compiles: images drawn as boxes (faster). */
+	draftMode: boolean;
 }
 
 const KEY = 'thotex_prefs';
@@ -40,7 +42,8 @@ const DEFAULTS: Prefs = {
 	pdfWidthPct: 46,
 	pdfInvert: false,
 	spellLanguage: 'en_US',
-	visualMode: false
+	visualMode: false,
+	draftMode: false
 };
 
 function load(): Prefs {

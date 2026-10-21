@@ -373,9 +373,10 @@ async fn recover_stuck_jobs(pool: &PgPool) -> Result<u64, sqlx::Error> {
 async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     // to_jsonb: `clean` arrives with migration 007.
-    let row: Option<(Uuid, Uuid, String, String, bool)> = sqlx::query_as(
+    let row: Option<(Uuid, Uuid, String, String, bool, bool)> = sqlx::query_as(
         "SELECT id, project_id, engine, root_file,
-                COALESCE((to_jsonb(builds) ->> 'clean')::boolean, false)
+                COALESCE((to_jsonb(builds) ->> 'clean')::boolean, false),
+                COALESCE((to_jsonb(builds) ->> 'draft')::boolean, false)
          FROM builds
          WHERE status = 'QUEUED'
          ORDER BY created_at
@@ -386,7 +387,7 @@ async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
     .await?;
 
     match row {
-        Some((id, project_id, engine, root_file, clean)) => {
+        Some((id, project_id, engine, root_file, clean, draft)) => {
             sqlx::query("UPDATE builds SET status = 'PREPARING', started_at = now() WHERE id = $1")
                 .bind(id)
                 .execute(&mut *tx)
@@ -398,6 +399,7 @@ async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
                 engine,
                 root_file,
                 clean,
+                draft,
             }))
         }
         None => {

@@ -41,6 +41,7 @@
 		listSuggestions,
 		aiStatus,
 		explainBuild,
+		copyProject,
 		type AiFix,
 		logout as apiLogout
 	} from '$lib/api';
@@ -77,6 +78,11 @@
 	import ShortcutsModal from '$lib/components/ShortcutsModal.svelte';
 	import GithubPanel from '$lib/components/GithubPanel.svelte';
 	import GitPanel from '$lib/components/GitPanel.svelte';
+	import CommandPalette, { type Command } from '$lib/components/CommandPalette.svelte';
+	import ReferencesPanel from '$lib/components/ReferencesPanel.svelte';
+	import LinkedFilesDialog from '$lib/components/LinkedFilesDialog.svelte';
+	import AiAssistPanel from '$lib/components/AiAssistPanel.svelte';
+	import { parseLabels, parseBib, bibKeys, EMPTY_INDEX, type RefIndex } from '$lib/latex/refs';
 	import Modal from '$lib/components/Modal.svelte';
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -308,7 +314,7 @@
 	}
 
 	// ---- layout / panels ----
-	type SideTab = 'files' | 'search' | 'builds' | 'versions' | 'review' | 'chat';
+	type SideTab = 'files' | 'search' | 'builds' | 'versions' | 'review' | 'chat' | 'ai';
 	let sideTab = $state<SideTab>('files');
 	let sideOpen = $state(true);
 	let focusMode = $state(false);
@@ -323,6 +329,9 @@
 	let showShortcuts = $state(false);
 	let showGithub = $state(false);
 	let showGit = $state(false);
+	let showPalette = $state(false);
+	let showRefs = $state(false);
+	let showLinked = $state(false);
 	let showWordCount = $state(false);
 	let confirmDelete = $state<string | null>(null);
 	let folderDialog = $state<string | null>(null);
@@ -493,6 +502,7 @@
 			files = filesResult;
 			me = meResult;
 			void aiStatus().then((r) => (aiEnabled = r.enabled)).catch(() => (aiEnabled = false));
+			void rebuildRefIndex();
 			void loadComments();
 			void pollChat();
 			loadHistory();
@@ -621,6 +631,7 @@
 		// Live: the collaboration server persists every change itself.
 		if (collabOn) buffers[activePath].saved = doc;
 		scheduleSave();
+		if (/\.(tex|bib)$/i.test(activePath)) scheduleRefIndex();
 	}
 
 	function scheduleSave() {
@@ -918,6 +929,8 @@
 			await reloadFile(path);
 		}
 		if (activePath && !collabOn) editorKey += 1;
+		refTexts.clear();
+		void rebuildRefIndex();
 	}
 
 	async function compileNow(clean = false) {
@@ -933,7 +946,7 @@
 		buildBusy = true;
 		pollFailures = 0;
 		try {
-			const res = await createBuild(projectId, rf, projectSettings?.engine ?? 'xelatex', clean);
+			const res = await createBuild(projectId, rf, projectSettings?.engine ?? 'xelatex', clean, prefs.draftMode);
 			currentBuildId = res.build_id;
 			const rec = await getBuild(res.build_id);
 			if (res.build_id !== currentBuildId) return; // superseded by a newer compile
@@ -1063,6 +1076,111 @@
 			gotoLine(editorView, pendingJump);
 			pendingJump = null;
 		}
+	}
+
+	// ---- \\cite / \\ref completion index ----
+	let refIndex: RefIndex = EMPTY_INDEX;
+	const refTexts = new Map<string, string>();
+	let refTimer: ReturnType<typeof setTimeout> | undefined;
+
+	/** Rebuild labels and bibliography keys from every .tex and .bib file. */
+	async function rebuildRefIndex() {
+		const wanted = filePaths.filter((p) => /\.(tex|bib)$/i.test(p) && !binaryPaths.has(p));
+		for (const p of [...refTexts.keys()]) if (!wanted.includes(p)) refTexts.delete(p);
+		await Promise.all(
+			wanted
+				.filter((p) => !buffers[p] && !refTexts.has(p))
+				.map((p) =>
+					getFileContent(projectId, p)
+						.then((c) => refTexts.set(p, c))
+						.catch(() => {})
+				)
+		);
+		const labels = [];
+		const cites = [];
+		for (const p of wanted) {
+			const text = buffers[p]?.content ?? refTexts.get(p) ?? '';
+			if (/\.bib$/i.test(p)) cites.push(...parseBib(p, text));
+			else labels.push(...parseLabels(p, text));
+		}
+		refIndex = { labels, cites };
+	}
+
+	function scheduleRefIndex() {
+		clearTimeout(refTimer);
+		refTimer = setTimeout(() => void rebuildRefIndex(), 1500);
+	}
+
+	// ---- references ----
+	const bibFiles = $derived(filePaths.filter((p) => /\.bib$/i.test(p)));
+
+	/** Append BibTeX entries that are not in `target` yet; cite `cite` at the cursor. */
+	async function addReferences(bibtex: string, target: string, cite?: string): Promise<{ added: number; skipped: number }> {
+		const err = validatePath(target);
+		if (err || !/\.bib$/i.test(target)) throw new Error('Choose a .bib file name, e.g. references.bib');
+		const live = collabOn && activePath === target && editorView;
+		const current = live ? editorView!.state.doc.toString() : filePaths.includes(target) ? (buffers[target]?.content ?? (await getFileContent(projectId, target))) : '';
+		const have = bibKeys(current);
+		const entries = bibtex.split(/(?=^@)/m).map((e) => e.trim()).filter((e) => e.startsWith('@'));
+		const fresh = entries.filter((e) => {
+			const key = /@\w+\s*[{(]\s*([^,\s]+)/.exec(e)?.[1];
+			return key && !have.has(key);
+		});
+		if (fresh.length) {
+			const addition = `${current && !current.endsWith('\n') ? '\n' : ''}${current ? '\n' : ''}${fresh.join('\n\n')}\n`;
+			if (live) {
+				editorView!.dispatch({ changes: { from: editorView!.state.doc.length, insert: addition }, userEvent: 'input' });
+			} else {
+				await saveFileContent(projectId, target, current + addition);
+				if (buffers[target]) buffers[target] = { ...buffers[target], content: current + addition, saved: current + addition };
+				if (!filePaths.includes(target)) files = await listFiles(projectId);
+			}
+		}
+		refTexts.delete(target);
+		void rebuildRefIndex();
+		if (cite && editorView && activePath && /\.tex$/i.test(activePath) && canWrite) {
+			const sel = editorView.state.selection.main;
+			editorView.dispatch({ changes: { from: sel.from, to: sel.to, insert: `\\cite{${cite}}` }, userEvent: 'input', scrollIntoView: true });
+		}
+		return { added: fresh.length, skipped: entries.length - fresh.length };
+	}
+
+	// ---- copy ----
+	async function makeCopy() {
+		const name = prompt('Name of the copy', `${projectName} (Copy)`);
+		if (name === null) return;
+		try {
+			await flushEdits();
+			const c = await copyProject(projectId, name.trim() || undefined);
+			toast(`Copied to “${c.name}”`, 'success');
+			goto(`/projects/${encodeURIComponent(c.id)}`);
+		} catch (e) {
+			fail('Copy failed', e);
+		}
+	}
+
+	// ---- AI writing help ----
+	function aiSelection(): { text: string; context: string } | null {
+		const v = editorView;
+		if (!v) return null;
+		const sel = v.state.selection.main;
+		const text = v.state.sliceDoc(sel.from, sel.to);
+		const context = v.state.sliceDoc(Math.max(0, sel.from - 1500), Math.min(v.state.doc.length, sel.to + 1500));
+		return { text, context };
+	}
+
+	function aiReplace(text: string) {
+		const v = editorView;
+		if (!v || !canWrite) return;
+		const sel = v.state.selection.main;
+		v.dispatch({ changes: { from: sel.from, to: sel.to, insert: text }, selection: { anchor: sel.from, head: sel.from + text.length }, userEvent: 'input', scrollIntoView: true });
+	}
+
+	function aiInsert(text: string) {
+		const v = editorView;
+		if (!v || !canWrite) return;
+		const at = v.state.doc.lineAt(v.state.selection.main.to).to;
+		v.dispatch({ changes: { from: at, insert: `\n\n${text}` }, userEvent: 'input', scrollIntoView: true });
 	}
 
 	// ---- AI help ----
@@ -1481,6 +1599,9 @@
 		} else if (e.shiftKey && k === 'j') {
 			e.preventDefault();
 			void syncToPdf();
+		} else if ((k === 'k' && !e.shiftKey) || (e.shiftKey && k === 'p')) {
+			e.preventDefault();
+			showPalette = true;
 		}
 	}
 
@@ -1510,6 +1631,9 @@
 		{ kind: 'separator' },
 		{ label: 'Download PDF', icon: 'download', disabled: !pdfUrl, onSelect: downloadPdf },
 		{ label: 'Download source (.zip)', icon: 'download', onSelect: () => void downloadProjectZip(projectId, projectName).catch((e) => fail('Download failed', e)) },
+		{ label: 'Make a copy', icon: 'copy', onSelect: () => void makeCopy() },
+		{ label: 'References', icon: 'book', onSelect: () => (showRefs = true) },
+		{ label: 'Linked files', icon: 'link', onSelect: () => (showLinked = true) },
 		{ label: 'Git clone & branches', icon: 'git-branch', onSelect: () => (showGit = true) },
 		{ label: 'GitHub', icon: 'git-branch', onSelect: () => (showGithub = true) },
 		{ kind: 'separator' },
@@ -1543,6 +1667,7 @@
 		{ label: 'Table', icon: 'table', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.table)) },
 		{ kind: 'separator' },
 		{ label: 'Citation', icon: 'quote', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.cite)) },
+		{ label: 'Citation from references…', icon: 'book', disabled: noEdit, onSelect: () => (showRefs = true) },
 		{ label: 'Cross reference', icon: 'at', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.ref)) },
 		{ label: 'Link', icon: 'link', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.link)) },
 		{ label: 'Footnote', disabled: noEdit, onSelect: ed((v) => insertSnippet(v, SNIPPETS.footnote)) },
@@ -1624,9 +1749,57 @@
 		{ kind: 'separator' },
 		{ label: 'Stop compilation', icon: 'square', disabled: !buildBusy, onSelect: () => void cancelCurrentBuild() },
 		{ label: 'Recompile from scratch', icon: 'refresh', disabled: buildBusy, onSelect: () => void compile(true) },
+		{
+			label: 'Draft mode',
+			hint: 'Images as boxes, faster',
+			checked: prefs.draftMode,
+			onSelect: () => {
+				prefs.draftMode = !prefs.draftMode;
+				savePrefs();
+			}
+		},
 		{ kind: 'separator' },
 		{ label: `Main document: ${rootFile}`, icon: 'target', onSelect: () => (showSettings = true) }
 	]);
+
+	/** Everything the menus offer, plus files, sections and panels, for the command palette. */
+	const paletteCommands = $derived.by<Command[]>(() => {
+		const out: Command[] = [];
+		const add = (group: string, items: MenuItem[], prefix = '') => {
+			for (const it of items) {
+				if (it.kind === 'separator' || it.kind === 'heading') continue;
+				if (it.submenu) {
+					add(group, it.submenu, `${prefix}${it.label} › `);
+					continue;
+				}
+				if (it.disabled || !it.onSelect) continue;
+				const label = `${prefix}${it.label}${it.checked === true ? ' ✓' : ''}`;
+				out.push({ id: `${group}:${label}`, group, label, shortcut: it.shortcut, run: it.onSelect });
+			}
+		};
+		add('File', fileMenu);
+		add('Edit', editMenu);
+		add('Insert', insertMenu);
+		add('View', viewMenu);
+		add('Format', formatMenu);
+		add('Compile', compileItems);
+		add('Help', helpMenu);
+		out.push({ id: 'compile:now', group: 'Compile', label: 'Recompile', shortcut: 'Ctrl+Enter', run: () => void compile() });
+		for (const [tab, label] of [
+			['files', 'File tree'],
+			['search', 'Search project'],
+			['review', 'Review'],
+			['chat', 'Chat'],
+			['ai', 'AI assistant'],
+			['versions', 'File history'],
+			['builds', 'Compile history']
+		] as [SideTab, string][]) {
+			out.push({ id: `panel:${tab}`, group: 'Panel', label, run: () => openSide(tab) });
+		}
+		for (const p of filePaths) out.push({ id: `open:${p}`, group: 'Open', label: p, run: () => void openFile(p) });
+		for (const o of outline) out.push({ id: `go:${o.line}`, group: 'Go to', label: o.title, run: () => editorView && gotoLine(editorView, o.line) });
+		return out;
+	});
 
 	const zoomItems = $derived<MenuItem[]>([
 		{ label: 'Fit to width', checked: pdfZoom === 'fit-width', onSelect: () => (pdfZoom = 'fit-width') },
@@ -1741,6 +1914,7 @@
 					<Icon name="message" size={18} />
 					{#if chatUnread > 0}<span class="rail-badge hot">{chatUnread}</span>{/if}
 				</button>
+				<button class="rail-btn" class:active={showSide && sideTab === 'ai'} aria-pressed={showSide && sideTab === 'ai'} title="AI assistant" aria-label="AI assistant" onclick={() => openSide('ai')}><Icon name="sparkle" size={18} /></button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'versions'} aria-pressed={showSide && sideTab === 'versions'} title="File history" aria-label="File history" onclick={() => openSide('versions')}><Icon name="history" size={18} /></button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'builds'} aria-pressed={showSide && sideTab === 'builds'} title="Compile history" aria-label="Compile history" onclick={() => openSide('builds')}><Icon name="archive" size={18} /></button>
 				<span class="rail-grow"></span>
@@ -1817,6 +1991,16 @@
 							onAccept={acceptChanges}
 							onReject={rejectChanges}
 							onFocusChange={focusChange}
+						/>
+					{:else if sideTab === 'ai'}
+						<AiAssistPanel
+							{projectId}
+							{canWrite}
+							getSelection={aiSelection}
+							onReplace={aiReplace}
+							onInsert={aiInsert}
+							onClose={() => (sideTab = 'files')}
+							onSessionError={sessionExpired}
 						/>
 					{:else if sideTab === 'chat'}
 						<ChatPanel messages={chat} myUserId={me?.user_id ?? null} loading={chatLoading} onSend={sendChat} onClose={() => (sideTab = 'files')} />
@@ -1918,6 +2102,7 @@
 									{onHighlightClick}
 									spellLanguage={prefs.spellLanguage}
 									visual={prefs.visualMode}
+									refIndex={() => refIndex}
 									extraExtensions={collabOn ? collabExtensions : []}
 								/>
 							{/key}
@@ -2155,6 +2340,19 @@
 	onSettings={myRole === 'owner' ? (patch) => void changeProjectSettings(patch) : undefined}
 />
 <ShortcutsModal open={showShortcuts} onClose={() => (showShortcuts = false)} />
+
+<CommandPalette open={showPalette} commands={paletteCommands} onClose={() => (showPalette = false)} />
+
+<ReferencesPanel open={showRefs} {bibFiles} onClose={() => (showRefs = false)} onAdd={addReferences} onSessionError={sessionExpired} />
+
+<LinkedFilesDialog
+	open={showLinked}
+	{projectId}
+	{canWrite}
+	onClose={() => (showLinked = false)}
+	onChanged={() => void afterExternalChange()}
+	onSessionError={sessionExpired}
+/>
 
 <GitPanel
 	open={showGit}

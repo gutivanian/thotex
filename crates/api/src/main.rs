@@ -15,12 +15,16 @@ mod builds;
 mod cdn;
 mod chat;
 mod comments;
+mod dashboard;
 mod error;
 mod files;
 mod git;
 mod github;
 mod history;
+mod linked;
+mod mcp;
 mod projects;
+mod refs;
 mod sharing;
 mod suggestions;
 mod synctex;
@@ -113,6 +117,9 @@ async fn main() {
         .merge(suggestions::routes())
         .merge(ai::routes())
         .merge(git::routes())
+        .merge(dashboard::routes())
+        .merge(refs::routes())
+        .merge(linked::routes())
         // Unknown API paths answer with the JSON envelope, never the SPA.
         .fallback(api_not_found);
 
@@ -121,6 +128,7 @@ async fn main() {
         .route("/ready", get(ready))
         .nest("/api/v1", api)
         .merge(git::smart_routes())
+        .merge(mcp::routes())
         .merge(ws_proxy::routes());
 
     // Serve the statically-built SvelteKit SPA (apps/web/build) at every
