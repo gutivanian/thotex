@@ -816,3 +816,21 @@ Implement ThoTeX incrementally.
 Prove the risky technical foundations before building extensive features. Preserve data and existing work. Keep security boundaries explicit. Update this plan continuously.
 
 **Phase 0 and the executed project Phase 1 are complete (see `docs/PHASE0_REPORT.md` and `docs/PHASE1_REPORT.md`). The next work is the Phase 2 hardening queue in §6 — do not start it without user direction.**
+
+## TeX tools and third-round features — verification (2026-10-22)
+
+Status: IN_PROGRESS (verified on the dev server except where noted).
+
+- TeX tools (latexdiff compare, ChkTeX, HTML/ODT/arXiv export, snippet
+  preview PDF/SVG, package info, fonts, bad boxes, PDF compression,
+  presentation): API 23/24 and UI 11/11 pass (QA sheet "TeX tools").
+  TEX-003 is BLOCKED: ctan.org is not reachable from the dev VM.
+- Full regression (825 cases, all suites): 801 pass on the first run; the
+  failures were fixed (10d195a, 38e807b, e316b55) or were test timing /
+  dev-server outages, and pass on retest.
+- BLOCKED by the dev VM's egress (not the code): OpenAlex rate limit, doi.org,
+  Zotero, CTAN, httpbin, proof.ovh (REF-001/003/004/010/015-017,
+  LNK-002/006/007, TEX-003).
+- Open: SEC-005 (Cloudflare "Always Use HTTPS"), operator decision.
+- Known limitation: a project's first compile builds its own fontconfig
+  cache (~1 min on the dev VM).
