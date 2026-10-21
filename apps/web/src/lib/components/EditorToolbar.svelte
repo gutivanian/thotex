@@ -61,6 +61,10 @@
 
 	// Everything the narrow-width breakpoints can hide stays reachable here.
 	const moreItems = $derived<MenuItem[]>([
+		// Undo / Redo leave the toolbar first in a narrow editor.
+		{ label: 'Undo', icon: 'undo', shortcut: 'Ctrl+Z', onSelect: run((v) => undo(v)) },
+		{ label: 'Redo', icon: 'redo', shortcut: 'Ctrl+Y', onSelect: run((v) => redo(v)) },
+		{ kind: 'separator' },
 		{ label: 'Link', icon: 'link', onSelect: run((v) => insertSnippet(v, SNIPPETS.link)) },
 		{ label: 'Cross reference', icon: 'at', onSelect: run((v) => insertSnippet(v, SNIPPETS.ref)) },
 		{ label: 'Citation', icon: 'quote', onSelect: run((v) => insertSnippet(v, SNIPPETS.cite)) },

@@ -181,7 +181,7 @@
 											branches = await listBranches(projectId);
 										})}>Merge</button
 								>
-								<button class="icon-btn" aria-label={`Delete branch ${b.name}`} disabled={busy !== ''} onclick={() => void act('delete', async () => { if (!confirm(`Delete branch ${b.name}?`)) return; await deleteBranch(projectId, b.name); branches = await listBranches(projectId); })}><Icon name="trash" /></button>
+								<button class="icon-btn" aria-label={`Delete branch ${b.name}`} disabled={busy !== ''} onclick={() => void act('delete', async () => { if (!confirm(`Delete branch ${b.name}?`)) return; await deleteBranch(projectId, b.name); if (compare?.name === b.name) compare = null; branches = await listBranches(projectId); })}><Icon name="trash" /></button>
 							{/if}
 						{/if}
 					</li>
