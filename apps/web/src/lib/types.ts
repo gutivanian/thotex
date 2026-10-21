@@ -32,6 +32,8 @@ export interface Project {
 	engine?: TexEngine;
 	compile_timeout_secs?: number;
 	max_active_builds?: number;
+	/** Main document shared by all collaborators (null: client default). */
+	root_file?: string | null;
 }
 
 export type TexEngine = 'xelatex' | 'pdflatex' | 'lualatex';
@@ -121,6 +123,55 @@ export interface BuildRecord {
 	started_at: string | null;
 	completed_at: string | null;
 	artifact_available?: boolean;
+	/** The previous build's outputs were reused (incremental compile). */
+	cached?: boolean | null;
+	/** Requested as "Recompile from scratch". */
+	clean?: boolean;
+}
+
+/** A rectangle in a PDF page, in PDF points from the top-left corner. */
+export interface PdfBox {
+	page: number;
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+}
+
+export interface ImportResult {
+	project_id: string;
+	name: string;
+	root_file: string | null;
+	files: number;
+	skipped: { path: string; reason: string }[];
+}
+
+export interface GithubStatus {
+	linked: boolean;
+	repo?: string;
+	branch?: string;
+	base_commit?: string | null;
+	synced_at?: string | null;
+	local_changes?: { changed: string[]; deleted: string[] };
+	remote?: { head: string | null; has_new_commits: boolean } | null;
+}
+
+export interface GithubRepo {
+	full_name: string;
+	private: boolean;
+	default_branch: string;
+	can_push?: boolean;
+}
+
+export interface PullResult {
+	pulled: boolean;
+	commit?: string;
+	reason?: string;
+	updated?: string[];
+	deleted?: string[];
+	conflicts?: { path: string; resolution: string }[];
+	conflict_count?: number;
+	skipped?: { path: string; reason: string }[];
 }
 
 export interface SessionHistoryEntry {

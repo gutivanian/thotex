@@ -17,7 +17,9 @@
 				['Recompile', [mod, 'Enter']],
 				['Save file', [mod, 'S']],
 				['Toggle file tree', [mod, 'Shift', 'E']],
-				['Focus mode (editor only)', [mod, 'Shift', 'M']]
+				['Focus mode (editor only)', [mod, 'Shift', 'M']],
+				['Show cursor line in PDF', [mod, 'Shift', 'J']],
+				['Go to source from PDF', ['Double-click']]
 			]
 		},
 		{

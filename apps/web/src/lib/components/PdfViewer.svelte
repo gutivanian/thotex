@@ -4,6 +4,8 @@
 	crispness. Zoom supports fit-width, fit-page, and fixed scales. The scroll
 	position is preserved when a new build replaces the document.
 	Parent toolbars drive it through the exported functions and bindable state.
+	SyncTeX: `showBoxes` scrolls to and flashes PDF rectangles; a double-click
+	reports the page and position in PDF points through `onPdfDblClick`.
 -->
 <script lang="ts" module>
 	export type ZoomMode = 'fit-width' | 'fit-page' | number;
@@ -15,6 +17,7 @@
 	import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 	import Icon from './Icon.svelte';
+	import type { PdfBox } from '$lib/types';
 
 	pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -31,6 +34,8 @@
 		/** Rendered while there is no PDF yet. */
 		emptyMessage?: string;
 		busy?: boolean;
+		/** Double-click on a page: page number and position in PDF points (top-left origin). */
+		onPdfDblClick?: (page: number, x: number, y: number) => void;
 	}
 
 	let {
@@ -41,8 +46,35 @@
 		zoom = $bindable<ZoomMode>('fit-width'),
 		scale = $bindable(1),
 		emptyMessage = 'Compile the project to see the PDF here.',
-		busy = false
+		busy = false,
+		onPdfDblClick
 	}: Props = $props();
+
+	/** SyncTeX highlights currently shown (fade out on their own). */
+	let marks = $state<(PdfBox & { key: number })[]>([]);
+	let markSeq = 0;
+	let markTimer: ReturnType<typeof setTimeout> | undefined;
+
+	/** Scroll the first box into view and flash every box briefly. */
+	export function showBoxes(boxes: PdfBox[]) {
+		if (!scroller || pages.length === 0 || boxes.length === 0) return;
+		const first = boxes[0];
+		const pi = Math.min(Math.max(1, first.page), pages.length) - 1;
+		let y = PAD;
+		for (let i = 0; i < pi; i++) y += pages[i].h * effScale + GAP;
+		const top = y + first.y * effScale - scroller.clientHeight / 3;
+		scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+		page = pi + 1;
+		marks = boxes.map((b) => ({ ...b, key: ++markSeq }));
+		clearTimeout(markTimer);
+		markTimer = setTimeout(() => (marks = []), 2600);
+	}
+
+	function onPageDblClick(e: MouseEvent, i: number) {
+		if (!onPdfDblClick) return;
+		const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		onPdfDblClick(i + 1, (e.clientX - rect.left) / effScale, (e.clientY - rect.top) / effScale);
+	}
 
 	interface PageInfo {
 		w: number;
@@ -259,6 +291,7 @@
 	});
 
 	onDestroy(() => {
+		clearTimeout(markTimer);
 		loadToken++;
 		cancelAll();
 		observer?.disconnect();
@@ -271,8 +304,25 @@
 		{#if status === 'ok'}
 			<div class="pages" style:padding={`${PAD}px`} style:gap={`${GAP}px`}>
 				{#each pages as p, i (i)}
-					<div class="page" data-index={i} style:width={`${p.w * effScale}px`} style:height={`${p.h * effScale}px`}>
+					<!-- svelte-ignore a11y_no_static_element_interactions -->
+					<div
+						class="page"
+						data-index={i}
+						style:width={`${p.w * effScale}px`}
+						style:height={`${p.h * effScale}px`}
+						ondblclick={(e) => onPageDblClick(e, i)}
+					>
 						<canvas use:registerCanvas={i} aria-label={`Page ${i + 1}`}></canvas>
+						{#each marks.filter((m) => m.page === i + 1) as m (m.key)}
+							<span
+								class="sync-mark"
+								aria-hidden="true"
+								style:left={`${m.x * effScale}px`}
+								style:top={`${m.y * effScale}px`}
+								style:width={`${Math.max(m.w, 4) * effScale}px`}
+								style:height={`${Math.max(m.h, 4) * effScale}px`}
+							></span>
+						{/each}
 					</div>
 				{/each}
 			</div>
@@ -318,6 +368,7 @@
 		min-width: 100%;
 	}
 	.page {
+		position: relative;
 		flex: none;
 		background: white;
 		box-shadow: var(--shadow-md);
@@ -328,6 +379,23 @@
 		display: block;
 		width: 100%;
 		height: 100%;
+	}
+	.sync-mark {
+		position: absolute;
+		pointer-events: none;
+		border-radius: 2px;
+		background: color-mix(in oklch, var(--c-accent) 28%, transparent);
+		outline: 2px solid var(--c-accent);
+		animation: sync-fade 2.6s var(--ease-out) forwards;
+	}
+	@keyframes sync-fade {
+		0%,
+		60% {
+			opacity: 1;
+		}
+		100% {
+			opacity: 0;
+		}
 	}
 	.invert .page {
 		filter: invert(0.92) hue-rotate(180deg);

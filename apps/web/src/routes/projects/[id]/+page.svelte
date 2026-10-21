@@ -34,6 +34,10 @@
 		restoreVersion,
 		labelVersion,
 		updateProjectSettings,
+		setProjectRoot,
+		synctexForward,
+		synctexInverse,
+		downloadProjectZip,
 		logout as apiLogout
 	} from '$lib/api';
 	import {
@@ -67,6 +71,7 @@
 	import NewFileDialog from '$lib/components/NewFileDialog.svelte';
 	import SettingsModal from '$lib/components/SettingsModal.svelte';
 	import ShortcutsModal from '$lib/components/ShortcutsModal.svelte';
+	import GithubPanel from '$lib/components/GithubPanel.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -247,6 +252,7 @@
 	let pathDialog = $state<{ mode: 'new' | 'rename' | 'duplicate'; source?: string; initial: string } | null>(null);
 	let showSettings = $state(false);
 	let showShortcuts = $state(false);
+	let showGithub = $state(false);
 	let showWordCount = $state(false);
 	let confirmDelete = $state<string | null>(null);
 	let folderDialog = $state<string | null>(null);
@@ -282,6 +288,8 @@
 	let pollFailures = 0;
 	let pdfUrl = $state<string | null>(null);
 	let pdfLabel = $state<string | null>(null);
+	/** Build whose PDF is shown (SyncTeX looks positions up in it). */
+	let pdfBuildId = $state<string | null>(null);
 	let autoCompileTimer: ReturnType<typeof setTimeout> | undefined;
 	const parsedLog = $derived(parseTexLog(logBuild?.log));
 
@@ -364,12 +372,17 @@
 		}
 	}
 
+	/** Change the main document for everyone (editors), or just here (viewers). */
 	function setRoot(p: string) {
+		const changed = rootFile !== p;
 		rootFile = p;
 		try {
 			localStorage.setItem(rootKey, p);
 		} catch {
 			/* ignore */
+		}
+		if (changed && canWrite) {
+			void setProjectRoot(projectId, p).catch((e) => fail('Could not save the main document', e));
 		}
 	}
 
@@ -422,7 +435,9 @@
 			} catch {
 				/* ignore */
 			}
-			if (stored && texFiles.includes(stored)) rootFile = stored;
+			const sharedRoot = projResult.ok ? projResult.p.root_file : null;
+			if (sharedRoot && texFiles.includes(sharedRoot)) rootFile = sharedRoot;
+			else if (stored && texFiles.includes(stored)) rootFile = stored;
 			else if (texFiles.includes('main.tex')) rootFile = 'main.tex';
 			else if (texFiles.length > 0) rootFile = texFiles[0];
 			shared = membersResult;
@@ -786,24 +801,50 @@
 	/** Set synchronously so a second trigger during the pre-compile save is ignored. */
 	let compileStarting = false;
 
-	async function compile() {
+	async function compile(clean = false) {
 		if (buildBusy || compileStarting) return;
 		compileStarting = true;
 		try {
-			await compileNow();
+			await compileNow(clean);
 		} finally {
 			compileStarting = false;
 		}
 	}
 
-	async function compileNow() {
-		clearTimeout(autoCompileTimer);
+	/** Make sure the server has exactly what the editor shows. */
+	async function flushEdits() {
 		if (dirtyPaths.length > 0 && !collabOn) await saveAll();
 		else if (collabOn && activePath && canWrite && buffers[activePath]) {
 			// The collab server persists on a short debounce; push the exact
 			// editor text so the compile never sees a slightly older copy.
 			await saveFileContent(projectId, activePath, buffers[activePath].content).catch(() => {});
 		}
+	}
+
+	/**
+	 * Files changed outside the editor (GitHub pull): refresh the tree and
+	 * every open tab without unsaved edits. A live document merges the
+	 * change on its own.
+	 */
+	async function afterExternalChange() {
+		try {
+			files = await listFiles(projectId);
+		} catch (e) {
+			fail('Could not refresh the file list', e);
+			return;
+		}
+		for (const path of [...openTabs]) {
+			if (collabOn && path === activePath) continue;
+			const b = buffers[path];
+			if (b && b.content !== b.saved) continue;
+			await reloadFile(path);
+		}
+		if (activePath && !collabOn) editorKey += 1;
+	}
+
+	async function compileNow(clean = false) {
+		clearTimeout(autoCompileTimer);
+		await flushEdits();
 		const rf = rootFile.trim() || 'main.tex';
 		const pathErr = validatePath(rf);
 		if (pathErr) {
@@ -814,7 +855,7 @@
 		buildBusy = true;
 		pollFailures = 0;
 		try {
-			const res = await createBuild(projectId, rf, projectSettings?.engine ?? 'xelatex');
+			const res = await createBuild(projectId, rf, projectSettings?.engine ?? 'xelatex', clean);
 			currentBuildId = res.build_id;
 			const rec = await getBuild(res.build_id);
 			if (res.build_id !== currentBuildId) return; // superseded by a newer compile
@@ -891,6 +932,7 @@
 			if (old) setTimeout(() => URL.revokeObjectURL(old), 30_000);
 			pdfUrl = URL.createObjectURL(blob);
 			pdfLabel = label;
+			pdfBuildId = id;
 			if (!quiet) showLogs = false;
 		} catch (e) {
 			if (!quiet) fail('Compiled, but the PDF could not be downloaded', e);
@@ -943,6 +985,45 @@
 			gotoLine(editorView, pendingJump);
 			pendingJump = null;
 		}
+	}
+
+	// ---- SyncTeX ----
+
+	/** Show the cursor's source line in the PDF. */
+	async function syncToPdf() {
+		if (!activePath || activeIsBinary) return;
+		if (!pdfBuildId) {
+			toast('Compile first to jump between the source and the PDF.');
+			return;
+		}
+		try {
+			const r = await synctexForward(pdfBuildId, activePath, cursorLine);
+			if (!showPdf) setLayout('split');
+			showLogs = false;
+			mobileTab = 'preview';
+			await tick();
+			pdfViewer?.showBoxes(r.boxes);
+		} catch (e) {
+			syncFailed(e);
+		}
+	}
+
+	/** Double-click in the PDF: open the source line that produced it. */
+	async function syncToSource(page: number, x: number, y: number) {
+		if (!pdfBuildId) return;
+		try {
+			const r = await synctexInverse(pdfBuildId, page, x, y);
+			mobileTab = 'editor';
+			await jumpToSource(r.file, r.line);
+		} catch (e) {
+			syncFailed(e);
+		}
+	}
+
+	function syncFailed(e: unknown) {
+		if (e instanceof ApiError && e.code === 'NO_MATCH') toast('No matching position found.');
+		else if (e instanceof ApiError && e.code === 'SYNCTEX_UNAVAILABLE') toast('Recompile to jump between the source and this PDF.');
+		else fail('SyncTeX', e);
 	}
 
 	function onViewReady(v: EditorView) {
@@ -1291,6 +1372,9 @@
 		} else if (e.shiftKey && k === 'e') {
 			e.preventDefault();
 			sideOpen = !sideOpen;
+		} else if (e.shiftKey && k === 'j') {
+			e.preventDefault();
+			void syncToPdf();
 		}
 	}
 
@@ -1319,6 +1403,8 @@
 		{ label: 'Word count', icon: 'hash', disabled: !active, onSelect: () => (showWordCount = true) },
 		{ kind: 'separator' },
 		{ label: 'Download PDF', icon: 'download', disabled: !pdfUrl, onSelect: downloadPdf },
+		{ label: 'Download source (.zip)', icon: 'download', onSelect: () => void downloadProjectZip(projectId, projectName).catch((e) => fail('Download failed', e)) },
+		{ label: 'GitHub', icon: 'git-branch', onSelect: () => (showGithub = true) },
 		{ kind: 'separator' },
 		{ label: 'Settings', icon: 'settings', onSelect: () => (showSettings = true) }
 	]);
@@ -1430,6 +1516,7 @@
 		},
 		{ kind: 'separator' },
 		{ label: 'Stop compilation', icon: 'square', disabled: !buildBusy, onSelect: () => void cancelCurrentBuild() },
+		{ label: 'Recompile from scratch', icon: 'refresh', disabled: buildBusy, onSelect: () => void compile(true) },
 		{ kind: 'separator' },
 		{ label: `Main document: ${rootFile}`, icon: 'target', onSelect: () => (showSettings = true) }
 	]);
@@ -1784,6 +1871,13 @@
 							{/if}
 						</button>
 						<button class="icon-btn" title="Download PDF" aria-label="Download PDF" disabled={!pdfUrl} onclick={downloadPdf}><Icon name="download" /></button>
+						<button
+							class="icon-btn"
+							title="Show cursor line in PDF (Ctrl+Shift+J) · double-click the PDF to go to the source"
+							aria-label="Show cursor line in PDF"
+							disabled={!pdfBuildId || !activePath || activeIsBinary}
+							onclick={() => void syncToPdf()}><Icon name="arrow-left-right" /></button
+						>
 						<span class="grow"></span>
 						{#if pdfUrl && !showLogs}
 							<div class="pager hide-xs">
@@ -1832,6 +1926,7 @@
 								bind:zoom={pdfZoom}
 								bind:scale={pdfScale}
 								emptyMessage={`Press Recompile (Ctrl+Enter) to typeset ${rootFile}.`}
+								onPdfDblClick={(pg, x, y) => void syncToSource(pg, x, y)}
 							/>
 						{/if}
 					</div>
@@ -1930,6 +2025,18 @@
 	onSettings={myRole === 'owner' ? (patch) => void changeProjectSettings(patch) : undefined}
 />
 <ShortcutsModal open={showShortcuts} onClose={() => (showShortcuts = false)} />
+
+<GithubPanel
+	open={showGithub}
+	{projectId}
+	{projectName}
+	isOwner={myRole === 'owner'}
+	{canWrite}
+	onClose={() => (showGithub = false)}
+	beforeSync={flushEdits}
+	onPulled={() => void afterExternalChange()}
+	onSessionError={sessionExpired}
+/>
 
 <style>
 	.ide {

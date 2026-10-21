@@ -11,11 +11,16 @@ import type {
 	ChatMessage,
 	Comment,
 	FileVersion,
+	GithubRepo,
+	GithubStatus,
+	ImportResult,
 	Me,
+	PdfBox,
 	Member,
 	Project,
 	ProjectFile,
 	ProjectSettings,
+	PullResult,
 	ShareLink
 } from './types';
 
@@ -48,6 +53,7 @@ interface RequestOptions {
 	method?: string;
 	body?: unknown;
 	query?: Record<string, string>;
+	headers?: Record<string, string>;
 }
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -56,7 +62,7 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
 		const qs = new URLSearchParams(opts.query).toString();
 		if (qs) url += `?${qs}`;
 	}
-	const headers: Record<string, string> = {};
+	const headers: Record<string, string> = { ...(opts.headers ?? {}) };
 	const token = getToken();
 	if (token) headers['Authorization'] = `Bearer ${token}`;
 	let body: string | undefined;
@@ -155,6 +161,14 @@ export async function updateProjectSettings(id: string, patch: Partial<ProjectSe
 	return request<Project>(`/api/v1/projects/${encodeURIComponent(id)}`, {
 		method: 'PATCH',
 		body: patch
+	});
+}
+
+/** Shared main document (editors may change it); '' resets it. */
+export async function setProjectRoot(id: string, root_file: string): Promise<Project> {
+	return request<Project>(`/api/v1/projects/${encodeURIComponent(id)}`, {
+		method: 'PATCH',
+		body: { root_file }
 	});
 }
 
@@ -402,12 +416,38 @@ export interface CreateBuildResult {
 export async function createBuild(
 	projectId: string,
 	root_file: string,
-	engine: string
+	engine: string,
+	clean = false
 ): Promise<CreateBuildResult> {
 	return request<CreateBuildResult>(
 		`/api/v1/projects/${encodeURIComponent(projectId)}/builds`,
-		{ method: 'POST', body: { root_file, engine } }
+		{ method: 'POST', body: clean ? { root_file, engine, clean } : { root_file, engine } }
 	);
+}
+
+// ---- SyncTeX ----
+
+/** PDF rectangles typeset from a source line of a build. */
+export async function synctexForward(
+	buildId: string,
+	file: string,
+	line: number
+): Promise<{ page: number; boxes: PdfBox[] }> {
+	return request(`/api/v1/builds/${encodeURIComponent(buildId)}/synctex/forward`, {
+		query: { file, line: String(line) }
+	});
+}
+
+/** Source file and line of a point in a build's PDF (PDF points). */
+export async function synctexInverse(
+	buildId: string,
+	page: number,
+	x: number,
+	y: number
+): Promise<{ file: string; line: number }> {
+	return request(`/api/v1/builds/${encodeURIComponent(buildId)}/synctex/inverse`, {
+		query: { page: String(page), x: x.toFixed(2), y: y.toFixed(2) }
+	});
 }
 
 export async function getBuild(buildId: string): Promise<BuildRecord> {
@@ -484,4 +524,112 @@ export async function fetchArtifactBlob(buildId: string): Promise<Blob> {
 		}
 		throw e;
 	}
+}
+
+// ---- ZIP ----
+
+/** The whole project as a ZIP; saves it in the browser. */
+export async function downloadProjectZip(projectId: string, fallbackName: string): Promise<void> {
+	const res = await rawFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/export.zip`);
+	const blob = await res.blob();
+	const cd = res.headers.get('Content-Disposition') ?? '';
+	const star = cd.match(/filename\*=UTF-8''([^;]+)/i);
+	const plain = cd.match(/filename="([^"]+)"/i);
+	const name = star ? decodeURIComponent(star[1]) : (plain?.[1] ?? `${fallbackName}.zip`);
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement('a');
+	a.href = url;
+	a.download = name;
+	document.body.appendChild(a);
+	a.click();
+	a.remove();
+	setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** A ZIP becomes a new project owned by the caller. */
+export async function importProjectZip(file: Blob, name: string): Promise<ImportResult> {
+	const qs = new URLSearchParams({ name }).toString();
+	const res = await rawFetch(`/api/v1/projects/import?${qs}`, {
+		method: 'POST',
+		body: file,
+		headers: { 'Content-Type': 'application/zip' }
+	});
+	return unwrap<ImportResult>(await res.json());
+}
+
+// ---- GitHub ----
+// The access token stays in this browser; it is sent with each request and
+// never stored by the server.
+
+const GH_TOKEN_KEY = 'thotex_github_token';
+
+export function getGithubToken(): string | null {
+	try {
+		return localStorage.getItem(GH_TOKEN_KEY);
+	} catch {
+		return null;
+	}
+}
+
+export function setGithubToken(token: string | null): void {
+	try {
+		if (token) localStorage.setItem(GH_TOKEN_KEY, token);
+		else localStorage.removeItem(GH_TOKEN_KEY);
+	} catch {
+		/* storage unavailable */
+	}
+}
+
+function ghHeaders(): Record<string, string> {
+	const t = getGithubToken();
+	return t ? { 'X-GitHub-Token': t } : {};
+}
+
+export async function githubRepos(): Promise<{ login: string; repos: GithubRepo[] }> {
+	return request('/api/v1/github/repos', { headers: ghHeaders() });
+}
+
+export async function githubStatus(projectId: string): Promise<GithubStatus> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github`, { headers: ghHeaders() });
+}
+
+export async function githubLink(
+	projectId: string,
+	body: { repo: string; branch?: string; create?: boolean; private?: boolean }
+): Promise<{ repo: string; branch: string; commit: string }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github`, {
+		method: 'POST',
+		body,
+		headers: ghHeaders()
+	});
+}
+
+export async function githubUnlink(projectId: string): Promise<void> {
+	await request(`/api/v1/projects/${encodeURIComponent(projectId)}/github`, { method: 'DELETE' });
+}
+
+export async function githubPush(
+	projectId: string,
+	message: string
+): Promise<{ pushed: boolean; commit: string | null; changed?: string[]; deleted?: string[] }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/push`, {
+		method: 'POST',
+		body: { message },
+		headers: ghHeaders()
+	});
+}
+
+export async function githubPull(projectId: string): Promise<PullResult> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/pull`, {
+		method: 'POST',
+		headers: ghHeaders()
+	});
+}
+
+export async function githubImport(body: {
+	repo: string;
+	branch?: string;
+	name?: string;
+}): Promise<ImportResult & { repo: string; branch: string }> {
+	return request('/api/v1/projects/import/github', { method: 'POST', body, headers: ghHeaders() });
 }

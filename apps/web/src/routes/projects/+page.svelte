@@ -12,6 +12,11 @@
 		removeMember,
 		getMe,
 		updateMe,
+		downloadProjectZip,
+		importProjectZip,
+		githubImport,
+		githubRepos,
+		getGithubToken,
 		logout as apiLogout
 	} from '$lib/api';
 	import type { Me, Project } from '$lib/types';
@@ -20,6 +25,8 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
 	import Modal from '$lib/components/Modal.svelte';
+	import GithubToken from '$lib/components/GithubToken.svelte';
+	import type { GithubRepo } from '$lib/types';
 
 	let projects = $state<Project[]>([]);
 	let loading = $state(true);
@@ -43,6 +50,98 @@
 	let newName = $state('');
 	let creating = $state(false);
 	let createError = $state<string | null>(null);
+
+	// Import from a ZIP file
+	let zipOpen = $state(false);
+	let zipFile = $state<File | null>(null);
+	let zipName = $state('');
+	let zipBusy = $state(false);
+	let zipError = $state<string | null>(null);
+	let zipDrag = $state(false);
+
+	function openZip() {
+		zipOpen = true;
+		zipFile = null;
+		zipName = '';
+		zipError = null;
+	}
+
+	function pickZip(f: File | null | undefined) {
+		if (!f) return;
+		if (!/\.zip$/i.test(f.name)) {
+			zipError = 'Choose a .zip file.';
+			return;
+		}
+		if (f.size > 50 * 1024 * 1024) {
+			zipError = 'The ZIP is larger than 50 MB.';
+			return;
+		}
+		zipError = null;
+		zipFile = f;
+		if (!zipName.trim()) zipName = f.name.replace(/\.zip$/i, '');
+	}
+
+	async function doImportZip() {
+		if (!zipFile) return;
+		zipBusy = true;
+		zipError = null;
+		try {
+			const r = await importProjectZip(zipFile, zipName.trim() || zipFile.name.replace(/\.zip$/i, ''));
+			goto(`/projects/${encodeURIComponent(r.project_id)}`);
+		} catch (e) {
+			if (!sessionExpired(e)) zipError = errMsg(e);
+		} finally {
+			zipBusy = false;
+		}
+	}
+
+	// Import from GitHub
+	let ghOpen = $state(false);
+	let ghToken = $state<string | null>(null);
+	let ghRepos = $state<GithubRepo[]>([]);
+	let ghRepo = $state('');
+	let ghBranch = $state('');
+	let ghName = $state('');
+	let ghBusy = $state(false);
+	let ghError = $state<string | null>(null);
+
+	async function loadRepos() {
+		ghRepos = [];
+		if (!getGithubToken()) return;
+		try {
+			ghRepos = (await githubRepos()).repos;
+		} catch (e) {
+			if (!sessionExpired(e)) ghError = errMsg(e);
+		}
+	}
+
+	function openGithub() {
+		ghOpen = true;
+		ghError = null;
+		ghRepo = '';
+		ghBranch = '';
+		ghName = '';
+		ghToken = getGithubToken();
+		void loadRepos();
+	}
+
+	async function doImportGithub() {
+		if (!ghRepo.trim()) return;
+		ghBusy = true;
+		ghError = null;
+		try {
+			const r = await githubImport({
+				repo: ghRepo.trim(),
+				branch: ghBranch.trim() || undefined,
+				name: ghName.trim() || undefined
+			});
+			goto(`/projects/${encodeURIComponent(r.project_id)}`);
+		} catch (e) {
+			if (!sessionExpired(e)) ghError = errMsg(e);
+		} finally {
+			ghBusy = false;
+		}
+	}
 
 	function sessionExpired(e: unknown): boolean {
 		if (e instanceof ApiError && e.status === 401) {
@@ -143,15 +242,23 @@
 		}
 	}
 
+	function downloadZip(p: Project) {
+		void downloadProjectZip(p.id, p.name).catch((e) => {
+			if (!sessionExpired(e)) error = errMsg(e);
+		});
+	}
+
 	function rowMenu(p: Project): MenuItem[] {
+		const zip: MenuItem = { label: 'Download ZIP', icon: 'download', onSelect: () => downloadZip(p) };
 		if (p.role === 'owner') {
 			return [
 				{ label: 'Rename', icon: 'edit', onSelect: () => ((renaming = p), (renameValue = p.name)) },
+				zip,
 				{ kind: 'separator' },
 				{ label: 'Delete', icon: 'trash', onSelect: () => (deleting = p) }
 			];
 		}
-		return [{ label: 'Leave project', icon: 'logout', onSelect: () => (deleting = p) }];
+		return [zip, { kind: 'separator' }, { label: 'Leave project', icon: 'logout', onSelect: () => (deleting = p) }];
 	}
 
 	function owner(p: Project): string {
@@ -194,12 +301,19 @@
 		return list;
 	});
 
-	const newItems: MenuItem[] = TEMPLATES.map((t) => ({
-		label: t.label,
-		hint: t.description,
-		icon: t.id === 'blank' ? 'file-plus' : 'sparkle',
-		onSelect: () => startNew(t)
-	}));
+	const newItems: MenuItem[] = [
+		...TEMPLATES.map(
+			(t): MenuItem => ({
+				label: t.label,
+				hint: t.description,
+				icon: t.id === 'blank' ? 'file-plus' : 'sparkle',
+				onSelect: () => startNew(t)
+			})
+		),
+		{ kind: 'separator' },
+		{ label: 'Import ZIP', icon: 'upload', onSelect: openZip },
+		{ label: 'Import from GitHub', icon: 'git-branch', onSelect: openGithub }
+	];
 
 	const sharedCount = $derived(projects.filter((p) => p.role && p.role !== 'owner').length);
 
@@ -350,6 +464,81 @@
 	{/snippet}
 </Modal>
 
+<Modal open={zipOpen} title="Import ZIP" onClose={() => (zipOpen = false)} width="440px">
+	<form
+		onsubmit={(e) => {
+			e.preventDefault();
+			void doImportZip();
+		}}
+	>
+		<label
+			class="drop"
+			class:over={zipDrag}
+			ondragover={(e) => {
+				e.preventDefault();
+				zipDrag = true;
+			}}
+			ondragleave={() => (zipDrag = false)}
+			ondrop={(e) => {
+				e.preventDefault();
+				zipDrag = false;
+				pickZip(e.dataTransfer?.files?.[0]);
+			}}
+		>
+			<input
+				type="file"
+				accept=".zip,application/zip"
+				class="sr-only"
+				aria-label="ZIP file"
+				onchange={(e) => pickZip((e.currentTarget as HTMLInputElement).files?.[0])}
+			/>
+			<Icon name="upload" />
+			<span>{zipFile ? zipFile.name : 'Choose or drop a .zip'}</span>
+		</label>
+		<label for="zname">Project name</label>
+		<input id="zname" class="field" bind:value={zipName} autocomplete="off" />
+		{#if zipError}<p class="err" role="alert">{zipError}</p>{/if}
+	</form>
+	{#snippet footer()}
+		<button class="btn" onclick={() => (zipOpen = false)}>Cancel</button>
+		<button class="btn primary" disabled={!zipFile || zipBusy} onclick={() => void doImportZip()}>{zipBusy ? 'Importing…' : 'Import'}</button>
+	{/snippet}
+</Modal>
+
+<Modal open={ghOpen} title="Import from GitHub" onClose={() => (ghOpen = false)} width="460px">
+	<GithubToken
+		onChange={(t) => {
+			ghToken = t;
+			ghError = null;
+			void loadRepos();
+		}}
+	/>
+	{#if ghToken}
+		<form
+			class="gh-form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void doImportGithub();
+			}}
+		>
+			<label for="grepo">Repository</label>
+			<input id="grepo" class="field" list="grepos" bind:value={ghRepo} placeholder="owner/name" autocomplete="off" />
+			<datalist id="grepos">
+				{#each ghRepos as r (r.full_name)}<option value={r.full_name}></option>{/each}
+			</datalist>
+			<label for="gbranch">Branch</label>
+			<input id="gbranch" class="field" bind:value={ghBranch} placeholder={ghRepos.find((r) => r.full_name === ghRepo)?.default_branch ?? 'default'} autocomplete="off" />
+			<label for="gname">Project name</label>
+			<input id="gname" class="field" bind:value={ghName} placeholder={ghRepo.split('/')[1] ?? ''} autocomplete="off" />
+		</form>
+	{/if}
+	{#if ghError}<p class="err" role="alert">{ghError}</p>{/if}
+	{#snippet footer()}
+		<button class="btn" onclick={() => (ghOpen = false)}>Cancel</button>
+		<button class="btn primary" disabled={!ghToken || !ghRepo.trim() || ghBusy} onclick={() => void doImportGithub()}>{ghBusy ? 'Importing…' : 'Import'}</button>
+	{/snippet}
+</Modal>
+
 <Modal open={renaming !== null} title="Rename project" onClose={() => (renaming = null)} width="420px">
 	<form
 		onsubmit={(e) => {
@@ -396,6 +585,32 @@
 </Modal>
 
 <style>
+	.drop {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 10px;
+		min-height: 96px;
+		margin-bottom: 14px;
+		border: 1.5px dashed var(--c-border-strong);
+		border-radius: 10px;
+		color: var(--c-muted);
+		cursor: pointer;
+		text-align: center;
+		padding: 12px;
+	}
+	.drop.over,
+	.drop:hover,
+	.drop:focus-within {
+		border-color: var(--c-primary);
+		color: var(--c-fg);
+		background: var(--c-primary-soft);
+	}
+	.gh-form {
+		margin-top: 14px;
+		display: grid;
+		gap: 6px;
+	}
 	.shell {
 		min-height: 100vh;
 		min-height: 100dvh;
