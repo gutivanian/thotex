@@ -177,18 +177,18 @@ fn ignored(path: &str) -> bool {
 }
 
 #[derive(Serialize)]
-struct Skipped {
-    path: String,
-    reason: String,
+pub(crate) struct Skipped {
+    pub(crate) path: String,
+    pub(crate) reason: String,
 }
 
-struct Unpacked {
-    files: Vec<(String, Stored)>,
-    skipped: Vec<Skipped>,
+pub(crate) struct Unpacked {
+    pub(crate) files: Vec<(String, Stored)>,
+    pub(crate) skipped: Vec<Skipped>,
 }
 
 /// Read and check every entry. Runs on a blocking thread.
-fn unpack(bytes: &[u8]) -> Result<Unpacked, ApiError> {
+pub(crate) fn unpack(bytes: &[u8]) -> Result<Unpacked, ApiError> {
     let invalid = |e: zip::result::ZipError| {
         ApiError::bad_request("INVALID_ZIP", format!("not a readable ZIP file: {e}"))
     };
