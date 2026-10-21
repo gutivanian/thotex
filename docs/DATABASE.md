@@ -1193,3 +1193,19 @@ The database foundation is complete when:
 - [ ] `docs/API.md` and the master specification are updated if implementation decisions change the contract.
 
 **Final instruction to the implementation agent:** Start by auditing the existing repository and validating the Phase 0 architecture decisions. Implement only the schema needed for the current phase. Never treat a successful SQL transaction as proof that external project files, collaboration updates, Git state, or compiled artifacts are also consistent.
+
+## Appendix — Migration 007 (2026-10-21)
+
+`migrations/007_sync_review_git.sql`, additive:
+- `builds.clean boolean not null default false` — "recompile from scratch";
+  `builds.cached boolean` — whether the previous build's outputs were reused.
+- `projects.root_file text` — main document shared by all collaborators.
+- `suggestions(id, project_id → projects, file_id → files on delete
+  cascade, kind insert|delete, pos_from, pos_to, text, author_id → users
+  set null, created_at)` — tracked changes, written by the collaboration
+  service together with `files.content`; offsets are UTF-16 code units.
+  Keyed by `file_id`, so a rename keeps them and a delete removes them.
+- `github_links(project_id pk, repo, branch, base_commit, linked_by,
+  synced_at, created_at)` and `github_base_files(project_id, path,
+  blob_sha)` — the last commit both sides agree on and each file's git blob
+  SHA in it. No token is stored.

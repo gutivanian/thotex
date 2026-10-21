@@ -1580,3 +1580,69 @@ Schema for these features: `migrations/004_collaboration.sql`.
 - `GET /builds/{id}/artifact` serves the worker's local PDF after the access check. Cloudinary copies are uploaded as private (`authenticated`) assets; `builds.artifact_url` now stores `cdn:<resource_type>:<public_id>`, and the API only redirects to a signed private-download link (valid 5 minutes) when the local file is missing. Builds uploaded before this change still have public Cloudinary URLs.
 - Build DTOs include `artifact_available` (false once retention removed the PDF). The worker keeps the 20 newest PDFs per project, deletes the public CDN copies of builds made before CDN copies became private (their local file stays), and removes artifacts of deleted projects; it runs while idle, at most every 10 minutes.
 - Per-project compile settings (owner, `PATCH /projects/{id}`, all optional): `engine` (`xelatex` | `pdflatex` | `lualatex`, default `xelatex`), `compile_timeout_secs` (10–600, default 120), `max_active_builds` (1–5, default 2), `pdf_retention` (0 = keep all, up to 1000, default 20). Invalid values: `400 INVALID_ENGINE` / `INVALID_TIMEOUT` / `INVALID_LIMIT` / `INVALID_RETENTION`; nothing is written unless every field is valid. `POST /projects/{id}/builds` uses the project engine unless the body names another allowed engine. Needs migrations `005` and `006` (applied automatically at API start).
+
+## Appendix — Implemented 2026-10-21: SyncTeX, ZIP, GitHub sync, tracked changes, incremental builds
+
+All routes are under `/api/v1`, need a session token, and use the usual
+`{code, message}` error envelope. "Member" = owner, editor or viewer.
+
+### Builds
+- `POST /projects/{id}/builds` accepts `clean: bool` (default `false`):
+  drop the project's compile cache first ("Recompile from scratch").
+- Build DTOs carry `cached` (previous outputs reused) and `clean`.
+- `GET /builds/{id}/synctex/forward?file=&line=` (member) →
+  `{page, boxes: [{page, x, y, w, h}]}` in PDF points from the page's
+  top-left corner. Lines with no output fall back to the nearest typeset
+  line. Errors: `INVALID_PATH`, `INVALID_LINE`, `NO_MATCH` (404),
+  `SYNCTEX_UNAVAILABLE` (404: build not SUCCEEDED or data removed).
+- `GET /builds/{id}/synctex/inverse?page=&x=&y=` (member) → `{file, line}`.
+  Errors: `INVALID_POSITION`, `NO_MATCH`, `SYNCTEX_UNAVAILABLE`.
+
+### Projects
+- Project DTO: `root_file` (shared main document, may be null).
+- `PATCH /projects/{id}` `{root_file}`: editors may change it (other
+  settings stay owner-only); `""` resets it. `INVALID_ROOT_FILE` unless it
+  is a `.tex` file of the project. A rename of that file updates it.
+- `GET /projects/{id}/export.zip` (member): every file;
+  `Content-Disposition` with an ASCII `filename` and a UTF-8 `filename*`.
+- `POST /projects/import?name=` (body: the ZIP, ≤ 50 MiB) → 201
+  `{project_id, name, root_file, files, skipped: [{path, reason}]}`.
+  Skips `__MACOSX/`, `.git/`, `.DS_Store`, `Thumbs.db`, `._*`; unwraps a
+  single top-level folder; rejects unsafe paths and symlinks per entry;
+  per-file limits as uploads (text 1 MiB, binary 10 MiB), ≤ 200 files,
+  ≤ 200 MiB unpacked (`ZIP_TOO_LARGE`), `INVALID_ZIP`, `EMPTY_ZIP`. The main
+  document is the `.tex` file with `\documentclass` (main.tex first, then
+  the shallowest).
+
+### Tracked changes
+- `GET /projects/{id}/suggestions` (member) → `{suggestions: [{id, path,
+  kind: insert|delete, text, pos_from, pos_to, author_id, author_name,
+  created_at}]}`, as last saved by the collaboration service. Suggestions
+  are created, accepted and rejected in the live document (Y.Map
+  `suggestions`, see `services/collab/src/suggestions.ts`).
+
+### GitHub sync
+The browser sends the user's GitHub token in `X-GitHub-Token` with each
+call; the server never stores it. GitHub failures map to `GITHUB_*` codes
+(never 401): `GITHUB_TOKEN_REQUIRED` (400), `GITHUB_AUTH_FAILED` (403),
+`GITHUB_FORBIDDEN` (403), `GITHUB_NOT_FOUND` (404), `GITHUB_RATE_LIMITED`
+(429), `GITHUB_ERROR` / `GITHUB_UNREACHABLE` (502).
+- `GET /github/repos` → `{login, repos: [{full_name, private, default_branch, can_push}]}`.
+- `GET /projects/{id}/github` (member) → `{linked, repo, branch,
+  base_commit, synced_at, local_changes: {changed, deleted}, remote: {head,
+  has_new_commits} | null}` (`remote` only with a token).
+- `POST /projects/{id}/github` (owner) `{repo, branch?, create?, private?}`
+  → 201 `{repo, branch, commit}`: link an empty repository or a new branch
+  (optionally creating the repository) and push the project as its first
+  commit. `INVALID_REPO`, `INVALID_BRANCH`, `ALREADY_LINKED`,
+  `BRANCH_NOT_EMPTY`, `REPO_EXISTS`.
+- `DELETE /projects/{id}/github` (owner): unlink.
+- `POST /projects/{id}/github/push` (editor) `{message?}` →
+  `{pushed, commit, changed, deleted}`; `REMOTE_CHANGED` (409) while GitHub
+  has commits not pulled yet.
+- `POST /projects/{id}/github/pull` (editor) → `{pulled, commit, updated,
+  deleted, conflicts: [{path, resolution}], conflict_count, skipped}`.
+  Text changed on both sides is merged line by line; clashing lines get
+  `<<<<<<< ThoTeX` / `=======` / `>>>>>>> GitHub` markers.
+- `POST /projects/import/github` `{repo, branch?, name?}` → 201: the branch
+  becomes a new project, linked at its head commit.

@@ -260,6 +260,15 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         let _ = tokio::fs::remove_file(out_dir.join(format!("{stem}.{ext}"))).await;
     }
     let reused_aux = tokio::fs::metadata(out_dir.join(format!("{stem}.aux"))).await.is_ok();
+    // Recorded before compiling, so it is set by the time the build is terminal.
+    if let Err(e) = sqlx::query("UPDATE builds SET cached = $2 WHERE id = $1")
+        .bind(job.id)
+        .bind(cache_note == "reused" && reused_aux)
+        .execute(pool)
+        .await
+    {
+        eprintln!("build {}: record cache use: {e}", job.id);
+    }
     let mut pass = 1u32;
     let mut bib_ran = false;
     let mut bib_note = "none";
@@ -390,15 +399,6 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     };
 
     ws.release(ok && result.is_ok()).await;
-    if let Err(e) = sqlx::query("UPDATE builds SET cached = $2 WHERE id = $1")
-        .bind(job.id)
-        .bind(cache_note == "reused")
-        .execute(pool)
-        .await
-    {
-        // Before migration 007 the column does not exist yet.
-        eprintln!("build {}: record cache use: {e}", job.id);
-    }
     result
 }
 

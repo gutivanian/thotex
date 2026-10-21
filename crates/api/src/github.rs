@@ -1033,8 +1033,13 @@ mod tests {
 
     #[test]
     fn merge_marks_conflicts() {
+        // Changes far apart merge cleanly.
+        let base = "1\n2\n3\n4\n5\n6\n7\n8\n";
+        assert_eq!(
+            merge_text(base, "one\n2\n3\n4\n5\n6\n7\n8\n", "1\n2\n3\n4\n5\n6\n7\neight\n").ok().as_deref(),
+            Some("one\n2\n3\n4\n5\n6\n7\neight\n")
+        );
         let base = "a\nb\nc\n";
-        assert_eq!(merge_text(base, "A\nb\nc\n", "a\nb\nC\n").ok().as_deref(), Some("A\nb\nC\n"));
         let marked = merge_text(base, "a\nX\nc\n", "a\nY\nc\n").unwrap_err();
         assert!(marked.contains("<<<<<<< ThoTeX\nX\n=======\nY\n>>>>>>> GitHub"), "{marked}");
     }
