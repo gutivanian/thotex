@@ -16,8 +16,7 @@ mod chat;
 mod comments;
 mod error;
 mod files;
-// Temporarily out of the build while a CI failure is located.
-// mod github;
+mod github;
 mod history;
 mod projects;
 mod sharing;
@@ -108,7 +107,7 @@ async fn main() {
         .merge(comments::routes())
         .merge(chat::routes())
         .merge(archive::routes())
-        // .merge(github::routes())
+        .merge(github::routes())
         .merge(suggestions::routes())
         // Unknown API paths answer with the JSON envelope, never the SPA.
         .fallback(api_not_found);
