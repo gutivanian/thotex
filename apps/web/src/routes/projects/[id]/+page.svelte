@@ -1371,9 +1371,19 @@
 			}
 			const found = await synctexLines(id, lines);
 			if (badBoxesFor !== id) return;
+			const seen = new Set<string>();
 			badBoxes = found.flatMap((f) => {
 				const e = keys.get(`${f.file}:${f.line}`)!;
-				return f.boxes.map((b) => ({ ...b, message: e.message, file: f.file, line: f.line, overfull: e.message.startsWith('Overfull') }));
+				// SyncTeX also returns the paragraph / frame boxes around the
+				// line; mark the line itself (or the smallest box).
+				let boxes = f.boxes.filter((b) => b.h > 0 && b.h <= 40);
+				if (boxes.length === 0) boxes = [...f.boxes].sort((a, b) => a.w * a.h - b.w * b.h).slice(0, 1);
+				return boxes
+					.filter((b) => {
+						const k = `${b.page}:${Math.round(b.x)}:${Math.round(b.y)}:${Math.round(b.w)}:${Math.round(b.h)}`;
+						return !seen.has(k) && !!seen.add(k);
+					})
+					.map((b) => ({ ...b, message: e.message, file: f.file, line: f.line, overfull: e.message.startsWith('Overfull') }));
 			});
 		} catch {
 			if (badBoxesFor === id) badBoxes = [];

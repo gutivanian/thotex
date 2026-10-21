@@ -50,6 +50,17 @@
 	}
 </script>
 
+<svelte:window
+	onkeydown={(e) => {
+		// Focus fell back to the page (e.g. the button pressed got disabled
+		// while working): Escape still closes the dialog.
+		if (open && e.key === 'Escape' && document.activeElement === document.body) {
+			e.preventDefault();
+			onClose();
+		}
+	}}
+/>
+
 {#if open}
 	<div class="scrim" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onClose()}>
 		<div

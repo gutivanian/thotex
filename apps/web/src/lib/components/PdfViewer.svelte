@@ -352,7 +352,7 @@
 								aria-label={`${b.overfull ? 'Overfull' : 'Underfull'} box from ${b.file} line ${b.line}`}
 								style:left={`${b.x * effScale}px`}
 								style:top={`${b.y * effScale}px`}
-								style:width={`${Math.max(b.w, 4) * effScale}px`}
+								style:width={`${Math.max(4, Math.min(b.w, p.w - b.x)) * effScale}px`}
 								style:height={`${Math.max(b.h, 4) * effScale}px`}
 								onclick={() => onBadBoxClick?.(b)}
 							></button>

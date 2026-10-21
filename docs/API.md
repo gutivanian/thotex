@@ -1686,3 +1686,8 @@ an hour, diffs and exports after two days. All need any project role
 Worker hardening in the same change: artifacts (PDF, SyncTeX, exports) are
 copied only when they are regular files, so a symlink a compiler run
 creates (LuaTeX can) never makes the worker copy a host file.
+
+Note (2026-10-21): an outside service that cannot be reached answers `424`
+(`FETCH_FAILED` for linked files, `REFS_UNREACHABLE` / `REFS_ERROR` for
+references) instead of 502 — Cloudflare replaces an origin 502 with its own
+HTML page, which hid the JSON error from the app.

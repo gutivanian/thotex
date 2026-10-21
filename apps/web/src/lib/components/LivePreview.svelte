@@ -28,7 +28,7 @@
 	let canvas = $state<HTMLCanvasElement | null>(null);
 	let status = $state<'idle' | 'busy' | 'ok' | 'error'>('idle');
 	let message = $state('');
-	let pdf: Blob | null = null;
+	let pdf = $state<Blob | null>(null);
 	let lastBody = '';
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let seq = 0;

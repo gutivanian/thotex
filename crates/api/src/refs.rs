@@ -59,7 +59,7 @@ pub(crate) fn http() -> &'static reqwest::Client {
 fn upstream(what: &str) -> impl Fn(reqwest::Error) -> ApiError + '_ {
     move |e| {
         eprintln!("refs: {what}: {}", e.without_url());
-        ApiError::new(StatusCode::BAD_GATEWAY, "REFS_UNREACHABLE", format!("{what} did not answer"))
+        ApiError::new(StatusCode::FAILED_DEPENDENCY, "REFS_UNREACHABLE", format!("{what} did not answer"))
     }
 }
 
@@ -73,7 +73,7 @@ async fn fetch(req: reqwest::RequestBuilder, what: &str) -> Result<String, ApiEr
         401 | 403 => Err(ApiError::forbidden("REFS_AUTH_FAILED", format!("{what} rejected the credentials"))),
         404 => Err(ApiError::new(StatusCode::NOT_FOUND, "REFS_NOT_FOUND", format!("not found at {what}"))),
         429 => Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "REFS_RATE_LIMITED", format!("{what} rate limit reached"))),
-        _ => Err(ApiError::new(StatusCode::BAD_GATEWAY, "REFS_ERROR", format!("{what} answered HTTP {}", status.as_u16()))),
+        _ => Err(ApiError::new(StatusCode::FAILED_DEPENDENCY, "REFS_ERROR", format!("{what} answered HTTP {}", status.as_u16()))),
     }
 }
 
@@ -304,7 +304,7 @@ async fn bibtex(_auth: AuthUser, Query(q): Query<BibQuery>) -> Result<Json<Value
     };
     let bib = bib.trim().to_string();
     if !bib.starts_with('@') {
-        return Err(ApiError::new(StatusCode::BAD_GATEWAY, "REFS_ERROR", "the service did not return BibTeX"));
+        return Err(ApiError::new(StatusCode::FAILED_DEPENDENCY, "REFS_ERROR", "the service did not return BibTeX"));
     }
     Ok(Json(json!({ "data": { "key": first_key(&bib), "bibtex": format!("{bib}\n") } })))
 }

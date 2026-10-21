@@ -114,7 +114,7 @@ async fn fetch_url(url: &str) -> Result<Vec<u8>, ApiError> {
             .map_err(ApiError::internal)?;
         let resp = client.get(u.clone()).send().await.map_err(|e| {
             eprintln!("linked: fetch failed: {}", e.without_url());
-            ApiError::new(StatusCode::BAD_GATEWAY, "FETCH_FAILED", "could not download the URL")
+            ApiError::new(StatusCode::FAILED_DEPENDENCY, "FETCH_FAILED", "could not download the URL")
         })?;
         let status = resp.status();
         if status.is_redirection() {
@@ -122,19 +122,19 @@ async fn fetch_url(url: &str) -> Result<Vec<u8>, ApiError> {
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "FETCH_FAILED", "redirect without a location"))?;
+                .ok_or_else(|| ApiError::new(StatusCode::FAILED_DEPENDENCY, "FETCH_FAILED", "redirect without a location"))?;
             current = u.join(loc).map_err(|_| ApiError::bad_request("INVALID_URL", "bad redirect"))?.to_string();
             continue;
         }
         if !status.is_success() {
-            return Err(ApiError::new(StatusCode::BAD_GATEWAY, "FETCH_FAILED", format!("the URL answered HTTP {}", status.as_u16())));
+            return Err(ApiError::new(StatusCode::FAILED_DEPENDENCY, "FETCH_FAILED", format!("the URL answered HTTP {}", status.as_u16())));
         }
         if resp.content_length().is_some_and(|n| n as usize > MAX_BINARY_BYTES) {
             return Err(ApiError::bad_request("FILE_TOO_LARGE", "the file is larger than 10 MiB"));
         }
         let mut body = Vec::new();
         let mut resp = resp;
-        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "FETCH_FAILED", "download interrupted"))? {
+        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::new(StatusCode::FAILED_DEPENDENCY, "FETCH_FAILED", "download interrupted"))? {
             body.extend_from_slice(&chunk);
             if body.len() > MAX_BINARY_BYTES {
                 return Err(ApiError::bad_request("FILE_TOO_LARGE", "the file is larger than 10 MiB"));
@@ -142,7 +142,7 @@ async fn fetch_url(url: &str) -> Result<Vec<u8>, ApiError> {
         }
         return Ok(body);
     }
-    Err(ApiError::new(StatusCode::BAD_GATEWAY, "FETCH_FAILED", "too many redirects"))
+    Err(ApiError::new(StatusCode::FAILED_DEPENDENCY, "FETCH_FAILED", "too many redirects"))
 }
 
 // ---- sources ----

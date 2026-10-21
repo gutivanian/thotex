@@ -184,9 +184,22 @@ async fn ctan_info(name: &str) -> (CtanInfo, String) {
             return (v.clone(), "cached".into());
         }
     }
-    let resp = match crate::refs::http().get(format!("https://ctan.org/json/2.0/pkg/{name}")).send().await {
+    // After a failure CTAN is left alone for a while, so hover cards (which
+    // wait for this answer) still show the installed state at once.
+    static DOWN_SINCE: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    let down = DOWN_SINCE.get_or_init(|| Mutex::new(None));
+    if down.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Duration::from_secs(600)) {
+        return (None, "error: unreachable (retrying later)".into());
+    }
+    let sent = crate::refs::http()
+        .get(format!("https://ctan.org/json/2.0/pkg/{name}"))
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await;
+    let resp = match sent {
         Ok(r) => r,
         Err(e) => {
+            *down.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             let why = if e.is_timeout() { "timeout" } else if e.is_connect() { "connect failed" } else { "request failed" };
             return (None, format!("error: {why}"));
         }
