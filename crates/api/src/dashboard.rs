@@ -315,6 +315,13 @@ async fn copy_project(
     .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
+    // The history trigger recorded the copied files; a copy starts without
+    // history (as in Overleaf).
+    sqlx::query("DELETE FROM file_versions WHERE project_id = $1")
+        .bind(new_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
     Ok((
         StatusCode::CREATED,

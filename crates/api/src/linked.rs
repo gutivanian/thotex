@@ -51,7 +51,9 @@ fn public_ip(ip: IpAddr) -> bool {
                 || o[0] == 0
                 || (o[0] == 100 && (64..=127).contains(&o[1])) // shared address space
                 || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-                || (o[0] == 198 && (18..=19).contains(&o[1]))
+                // 198.18.0.0/15 is left out on purpose: fake-IP DNS of an
+                // egress proxy answers from it, and the proxy (not this
+                // host) makes the connection.
                 || o[0] >= 240)
         }
         IpAddr::V6(v6) => {
@@ -85,8 +87,14 @@ async fn vet(url: &str) -> Result<(reqwest::Url, std::net::SocketAddr), ApiError
         .await
         .map_err(|_| bad("the host does not resolve"))?
         .collect();
-    if addrs.is_empty() || !addrs.iter().all(|a| public_ip(a.ip())) {
-        return Err(ApiError::bad_request("BLOCKED_URL", "that address is not reachable from ThoTeX"));
+    if let Some(bad) = addrs.iter().find(|a| !public_ip(a.ip())) {
+        return Err(ApiError::bad_request(
+            "BLOCKED_URL",
+            format!("{host} resolves to {}, which is not reachable from ThoTeX", bad.ip()),
+        ));
+    }
+    if addrs.is_empty() {
+        return Err(bad("the host does not resolve"));
     }
     Ok((u, addrs[0]))
 }

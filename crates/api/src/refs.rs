@@ -43,7 +43,7 @@ pub fn routes() -> Router<AppState> {
         .route("/refs/mendeley/documents", get(mendeley_documents))
 }
 
-fn http() -> &'static reqwest::Client {
+pub(crate) fn http() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         let contact = std::env::var("THOTEX_CONTACT_EMAIL").unwrap_or_default();

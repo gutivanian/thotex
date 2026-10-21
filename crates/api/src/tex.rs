@@ -158,11 +158,12 @@ async fn package_info(_auth: AuthUser, Path(name): Path<String>) -> Result<Json<
     }
     let inst = installed().await;
     let installed = inst.packages.binary_search(&name).is_ok() || inst.classes.binary_search(&name).is_ok();
-    let info = ctan_info(&name).await;
+    let (info, ctan) = ctan_info(&name).await;
     Ok(Json(json!({ "data": {
         "name": name,
         "installed": installed,
         "found": info.is_some(),
+        "ctan": ctan,
         "caption": info.as_ref().map(|i| i.0.clone()),
         "description": info.as_ref().map(|i| i.1.clone()),
         "version": info.as_ref().and_then(|i| i.2.clone()),
@@ -171,24 +172,28 @@ async fn package_info(_auth: AuthUser, Path(name): Path<String>) -> Result<Json<
     } })))
 }
 
-/// (caption, description, version) from CTAN's JSON API, cached a day.
-async fn ctan_info(name: &str) -> Option<(String, String, Option<String>)> {
-    type Entry = (Instant, Option<(String, String, Option<String>)>);
-    static CACHE: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
+type CtanInfo = Option<(String, String, Option<String>)>;
+
+/// (caption, description, version) from CTAN's JSON API, cached a day, and
+/// how the lookup went ("ok", "not found", or the failure).
+async fn ctan_info(name: &str) -> (CtanInfo, String) {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, CtanInfo)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some((at, v)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
         if at.elapsed() < Duration::from_secs(24 * 3600) {
-            return v.clone();
+            return (v.clone(), "cached".into());
         }
     }
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    let client = CLIENT.get_or_init(|| {
-        reqwest::Client::builder().user_agent("ThoTeX").timeout(Duration::from_secs(8)).build().unwrap_or_default()
-    });
-    let resp = client.get(format!("https://ctan.org/json/2.0/pkg/{name}")).send().await.ok()?;
+    let resp = match crate::refs::http().get(format!("https://ctan.org/json/2.0/pkg/{name}")).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            let why = if e.is_timeout() { "timeout" } else if e.is_connect() { "connect failed" } else { "request failed" };
+            return (None, format!("error: {why}"));
+        }
+    };
     let status = resp.status();
     let found = if status.is_success() {
-        let v: Value = resp.json().await.ok()?;
+        let Ok(v) = resp.json::<Value>().await else { return (None, "error: invalid JSON".into()) };
         (v.get("errors").is_none() && v["id"].is_string()).then(|| {
             let desc = v["descriptions"]
                 .as_array()
@@ -204,14 +209,15 @@ async fn ctan_info(name: &str) -> Option<(String, String, Option<String>)> {
         None
     } else {
         // Not cached: CTAN may answer next time.
-        return None;
+        return (None, format!("error: HTTP {}", status.as_u16()));
     };
     let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
     if map.len() > 2000 {
         map.clear();
     }
     map.insert(name.to_string(), (Instant::now(), found.clone()));
-    found
+    let note = if found.is_some() { "ok" } else { "not found" };
+    (found, note.into())
 }
 
 fn strip_html(html: &str) -> String {

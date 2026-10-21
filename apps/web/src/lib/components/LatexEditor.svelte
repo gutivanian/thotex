@@ -33,7 +33,7 @@
 		indentOnInput
 	} from '@codemirror/language';
 	import { search, searchKeymap, highlightSelectionMatches } from '@codemirror/search';
-	import { closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+	import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
 	import { lintKeymap } from '@codemirror/lint';
 	import { tags as t } from '@lezer/highlight';
 	import { latex } from 'codemirror-lang-latex';
@@ -235,13 +235,20 @@
 
 	function langExt(): Extension {
 		if (!isTexLike(fileName)) return [];
-		return latex({
-			autoCloseTags: prefs.closeBrackets,
-			enableLinting: prefs.codeCheck,
-			enableTooltips: true,
-			enableAutocomplete: prefs.autoComplete,
-			autoCloseBrackets: false
-		});
+		return [
+			latex({
+				autoCloseTags: prefs.closeBrackets,
+				enableLinting: prefs.codeCheck,
+				enableTooltips: true,
+				// Its own autocompletion() overrides every other source; the
+				// LaTeX source is also registered as language data, so a plain
+				// autocompletion() offers it together with \cite / \ref and
+				// package names.
+				enableAutocomplete: false,
+				autoCloseBrackets: false
+			}),
+			prefs.autoComplete ? autocompletion({ activateOnTyping: true, icons: true }) : []
+		];
 	}
 
 	const fontTheme = () => EditorView.theme({ '&': { fontSize: `${prefs.fontSize}px` } });

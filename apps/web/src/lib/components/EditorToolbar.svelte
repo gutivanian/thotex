@@ -224,9 +224,15 @@
 		background: var(--c-accent-soft);
 		color: var(--c-accent-text);
 	}
-	@container (max-width: 420px) {
+	@container (max-width: 640px) {
 		.mode-label {
 			display: none;
+		}
+	}
+	@container (max-width: 560px) {
+		.view-seg button {
+			padding: 0 7px;
+			font-size: 11.5px;
 		}
 	}
 	.toolbar {
@@ -298,19 +304,21 @@
 		background: var(--c-primary-soft);
 		color: var(--c-primary-text);
 	}
-	/* Breakpoints follow the real content width (~700px with every group);
-	   hidden actions remain in the More menu. */
-	@container (max-width: 699px) {
+	/* Breakpoints follow the real content width (~890px with every group,
+	   the Source/Visual switch and the Editing/Suggesting button), so the
+	   right-hand controls never spill over the PDF pane; hidden actions
+	   remain in the More menu. */
+	@container (max-width: 900px) {
 		.opt-3 {
 			display: none;
 		}
 	}
-	@container (max-width: 564px) {
+	@container (max-width: 780px) {
 		.opt-2 {
 			display: none;
 		}
 	}
-	@container (max-width: 424px) {
+	@container (max-width: 600px) {
 		.opt-1 {
 			display: none;
 		}

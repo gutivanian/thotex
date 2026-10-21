@@ -108,6 +108,12 @@ impl Sandbox {
                 }
             }
         }
+        // /dev too: made with the worker's umask, the compiler user could not
+        // reach /dev/null (tools such as make4ht redirect to it).
+        a.push("--perms".into());
+        a.push("0755".into());
+        a.push("--dir".into());
+        a.push("/dev".into());
         for dev in ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"] {
             a.push("--dev-bind-try".into());
             a.push(dev.into());
