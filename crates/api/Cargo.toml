@@ -26,4 +26,7 @@ sha2 = "0.10"
 # lockfile via the worker).
 sha1 = "0.10"
 hex = "0.4"
+# SyncTeX data is gzip-compressed; ZIP export/import.
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 thotex-common = { path = "../common" }

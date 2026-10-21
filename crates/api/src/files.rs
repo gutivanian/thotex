@@ -27,11 +27,11 @@ use crate::{
 };
 
 /// Max text file content accepted by PUT, in bytes.
-const MAX_CONTENT_BYTES: usize = 1_048_576; // 1 MiB
+pub(crate) const MAX_CONTENT_BYTES: usize = 1_048_576; // 1 MiB
 /// Max binary upload, in bytes.
-const MAX_BINARY_BYTES: usize = 10 * 1_048_576; // 10 MiB
+pub(crate) const MAX_BINARY_BYTES: usize = 10 * 1_048_576; // 10 MiB
 /// Max files stored per project.
-const MAX_FILES_PER_PROJECT: i64 = 200;
+pub(crate) const MAX_FILES_PER_PROJECT: i64 = 200;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -64,7 +64,7 @@ fn valid_path(raw: &str) -> Result<String, ApiError> {
 }
 
 /// Best-effort content type from the extension (for raw downloads/previews).
-fn mime_for(path: &str) -> &'static str {
+pub(crate) fn mime_for(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "png" => "image/png",
@@ -164,7 +164,7 @@ struct UpsertFileRequest {
 
 /// Insert or update a file inside `tx`, honouring the per-project file limit.
 /// Returns None when the limit would be exceeded by a new path.
-async fn write_file(
+pub(crate) async fn write_file(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project_id: Uuid,
     path: &str,
@@ -392,6 +392,14 @@ async fn rename_file(
         .await
         .map_err(ApiError::internal)?;
     }
+    // The shared main document follows a rename.
+    sqlx::query("UPDATE projects SET root_file = $3 WHERE id = $1 AND root_file = $2")
+        .bind(project_id)
+        .bind(&from)
+        .bind(&to)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
 
     Ok(Json(json!({ "data": { "path": to } })))

@@ -11,6 +11,9 @@
 //! 3. Local artifacts whose build no longer exists (project deleted) are
 //!    removed together with their CDN copy.
 //!
+//! 4. Compile caches (`<work_root>/cache/<project_id>`) of deleted projects,
+//!    and of projects not compiled for CACHE_IDLE, are removed.
+//!
 //! Each sweep handles at most SWEEP_BATCH items per step so it never holds
 //! up queued compiles for long.
 
@@ -26,6 +29,8 @@ use crate::WorkerConfig;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_KEEP: i32 = 20;
 const SWEEP_BATCH: i64 = 50;
+/// A project's compile cache is dropped after this long without a build.
+const CACHE_IDLE: Duration = Duration::from_secs(3 * 24 * 3600);
 
 pub async fn sweep(pool: &PgPool, config: &WorkerConfig) {
     let cdn = CloudinaryConfig::from_env();
@@ -136,8 +141,11 @@ pub async fn sweep(pool: &PgPool, config: &WorkerConfig) {
         }
     }
 
-    if pruned + privatized + orphans > 0 {
-        println!("gc: pruned {pruned} old PDFs, removed {privatized} public CDN copies, cleaned {orphans} orphaned artifacts");
+    // 4. Compile caches: deleted projects, or idle for CACHE_IDLE.
+    let caches = sweep_caches(pool, config).await;
+
+    if pruned + privatized + orphans + caches > 0 {
+        println!("gc: pruned {pruned} old PDFs, removed {privatized} public CDN copies, cleaned {orphans} orphaned artifacts, {caches} compile caches");
     }
 }
 
@@ -178,4 +186,51 @@ async fn remove_local(config: &WorkerConfig, id: Uuid) {
             eprintln!("gc: remove {}: {e}", dir.display());
         }
     }
+}
+
+async fn sweep_caches(pool: &PgPool, config: &WorkerConfig) -> usize {
+    let root = Path::new(&config.work_root).join("cache");
+    let mut entries: Vec<(Uuid, PathBuf, bool)> = Vec::new();
+    if let Ok(mut rd) = tokio::fs::read_dir(&root).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let Some(id) = entry.file_name().to_str().and_then(|n| Uuid::parse_str(n).ok()) else {
+                continue;
+            };
+            // The meta file is rewritten by every build of the project.
+            let idle = tokio::fs::metadata(entry.path().join("cache.meta"))
+                .await
+                .and_then(|m| m.modified())
+                .map_or(true, |t| t.elapsed().map_or(false, |age| age > CACHE_IDLE));
+            entries.push((id, entry.path(), idle));
+            if entries.len() >= 1000 {
+                break;
+            }
+        }
+    }
+    if entries.is_empty() {
+        return 0;
+    }
+    let ids: Vec<Uuid> = entries.iter().map(|(id, _, _)| *id).collect();
+    let live: Vec<(Uuid,)> = match sqlx::query_as("SELECT id FROM projects WHERE id = ANY($1)")
+        .bind(&ids)
+        .fetch_all(pool)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("gc: list projects for caches: {e}");
+            return 0;
+        }
+    };
+    let live: std::collections::HashSet<Uuid> = live.into_iter().map(|(id,)| id).collect();
+    let mut removed = 0;
+    for (id, path, idle) in entries {
+        if idle || !live.contains(&id) {
+            match tokio::fs::remove_dir_all(&path).await {
+                Ok(()) => removed += 1,
+                Err(e) => eprintln!("gc: remove cache {}: {e}", path.display()),
+            }
+        }
+    }
+    removed
 }

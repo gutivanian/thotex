@@ -13,7 +13,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    access::{project_role, require_owner},
+    access::{project_role, require_owner, require_write},
     auth::AuthUser,
     error::ApiError,
     AppState,
@@ -49,6 +49,8 @@ struct ProjectDto {
     compile_timeout_secs: i32,
     /// Queued/running builds allowed at once.
     max_active_builds: i32,
+    /// Main document shared by all collaborators (None: client default).
+    root_file: Option<String>,
 }
 
 type ProjectRow = (
@@ -63,6 +65,7 @@ type ProjectRow = (
     String,
     i32,
     i32,
+    Option<String>,
 );
 
 fn to_dto(r: ProjectRow) -> ProjectDto {
@@ -78,6 +81,7 @@ fn to_dto(r: ProjectRow) -> ProjectDto {
         engine: r.8,
         compile_timeout_secs: r.9,
         max_active_builds: r.10,
+        root_file: r.11,
     }
 }
 
@@ -90,7 +94,8 @@ const PROJECT_SELECT: &str = "
            COALESCE((to_jsonb(p) ->> 'pdf_retention')::int, 20),
            COALESCE(to_jsonb(p) ->> 'engine', 'xelatex'),
            COALESCE((to_jsonb(p) ->> 'compile_timeout_secs')::int, 120),
-           COALESCE((to_jsonb(p) ->> 'max_active_builds')::int, 2)
+           COALESCE((to_jsonb(p) ->> 'max_active_builds')::int, 2),
+           to_jsonb(p) ->> 'root_file'
     FROM projects p
     JOIN users u ON u.id = p.owner_id
     LEFT JOIN project_members m ON m.project_id = p.id AND m.user_id = $1";
@@ -183,6 +188,9 @@ struct UpdateProjectRequest {
     compile_timeout_secs: Option<i32>,
     #[serde(default)]
     max_active_builds: Option<i32>,
+    /// Main document; "" resets it. Editors may change it too.
+    #[serde(default)]
+    root_file: Option<String>,
 }
 
 /// Largest finite retention accepted (0 means unlimited).
@@ -197,8 +205,41 @@ async fn rename_project(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateProjectRequest>,
 ) -> Result<Json<ProjectDto>, ApiError> {
-    require_owner(&state, auth.user_id, id).await?;
+    let owner_settings = body.name.is_some()
+        || body.pdf_retention.is_some()
+        || body.engine.is_some()
+        || body.compile_timeout_secs.is_some()
+        || body.max_active_builds.is_some();
+    if owner_settings || body.root_file.is_none() {
+        require_owner(&state, auth.user_id, id).await?;
+    } else {
+        require_write(&state, auth.user_id, id).await?;
+    }
     let name = body.name.as_deref().map(valid_name).transpose()?;
+    let root_file = match body.root_file.as_deref() {
+        None => None,
+        Some("") => Some(None),
+        Some(raw) => {
+            let path = thotex_common::validate_relative_path(raw).map_err(|e| {
+                ApiError::bad_request("INVALID_PATH", format!("invalid root_file: {e}"))
+            })?;
+            let is_tex_file: Option<(bool,)> = sqlx::query_as(
+                "SELECT content_bytes IS NULL FROM files WHERE project_id = $1 AND path = $2",
+            )
+            .bind(id)
+            .bind(&path)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+            if !path.to_ascii_lowercase().ends_with(".tex") || is_tex_file != Some((true,)) {
+                return Err(ApiError::bad_request(
+                    "INVALID_ROOT_FILE",
+                    "the main document must be a .tex file in this project",
+                ));
+            }
+            Some(Some(path))
+        }
+    };
     let in_range = |v: Option<i32>, lo: i32, hi: i32, code: &'static str, what: &str| {
         match v {
             Some(n) if !(lo..=hi).contains(&n) => Err(ApiError::bad_request(
@@ -220,12 +261,7 @@ async fn rename_project(
         }
     }
 
-    if name.is_none()
-        && body.pdf_retention.is_none()
-        && body.engine.is_none()
-        && body.compile_timeout_secs.is_none()
-        && body.max_active_builds.is_none()
-    {
+    if !owner_settings && root_file.is_none() {
         return Err(ApiError::bad_request(
             "NOTHING_TO_UPDATE",
             "send at least one setting to change",
@@ -242,7 +278,7 @@ async fn rename_project(
             ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "MIGRATION_PENDING",
-                "these settings need database migrations 005/006",
+                "these settings need the latest database migrations",
             )
         } else {
             ApiError::internal(e)
@@ -253,6 +289,14 @@ async fn rename_project(
         sqlx::query("UPDATE projects SET name = $2 WHERE id = $1")
             .bind(id)
             .bind(name)
+            .execute(&mut *tx)
+            .await
+            .map_err(pending)?;
+    }
+    if let Some(root) = &root_file {
+        sqlx::query("UPDATE projects SET root_file = $2 WHERE id = $1")
+            .bind(id)
+            .bind(root.clone())
             .execute(&mut *tx)
             .await
             .map_err(pending)?;

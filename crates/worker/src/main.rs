@@ -1,7 +1,7 @@
 //! thotex-worker — ThoTeX compiler worker (separate process from the API).
 //!
-//! The worker polls the `builds` table for QUEUED jobs, snapshots the
-//! project's files into an isolated per-job directory, runs XeLaTeX with an
+//! The worker polls the `builds` table for QUEUED jobs, syncs the project's
+//! files into its persistent compile directory, runs XeLaTeX with an
 //! explicit argv (no shell), enforces a timeout, honors cancellation, validates
 //! the PDF artifact, and records the outcome back in the database.
 //!
@@ -40,7 +40,8 @@ use uuid::Uuid;
 
 use crate::job::ClaimedJob;
 
-/// Per-job scratch root. Removed after every build (success or failure).
+/// Build root: `cache/<project_id>` holds each project's persistent compile
+/// directory (see job::Workspace); idle caches are removed by gc.
 const WORK_ROOT: &str = "/home/hatch/workspace/thotex/.build-work";
 /// Durable artifact root. `artifacts/<build_id>/output.pdf` is kept.
 const ARTIFACTS_ROOT: &str = "/home/hatch/workspace/thotex/artifacts";
@@ -371,8 +372,11 @@ async fn recover_stuck_jobs(pool: &PgPool) -> Result<u64, sqlx::Error> {
 /// (relevant if a second worker is ever started).
 async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, Uuid, String, String)> = sqlx::query_as(
-        "SELECT id, project_id, engine, root_file FROM builds
+    // to_jsonb: `clean` arrives with migration 007.
+    let row: Option<(Uuid, Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT id, project_id, engine, root_file,
+                COALESCE((to_jsonb(builds) ->> 'clean')::boolean, false)
+         FROM builds
          WHERE status = 'QUEUED'
          ORDER BY created_at
          LIMIT 1
@@ -382,7 +386,7 @@ async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
     .await?;
 
     match row {
-        Some((id, project_id, engine, root_file)) => {
+        Some((id, project_id, engine, root_file, clean)) => {
             sqlx::query("UPDATE builds SET status = 'PREPARING', started_at = now() WHERE id = $1")
                 .bind(id)
                 .execute(&mut *tx)
@@ -393,6 +397,7 @@ async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
                 project_id,
                 engine,
                 root_file,
+                clean,
             }))
         }
         None => {

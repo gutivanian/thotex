@@ -8,6 +8,7 @@
 //! or rely on the fallback to /home/hatch/.config/thotex/pg.env (mode 600).
 
 mod access;
+mod archive;
 mod auth;
 mod builds;
 mod cdn;
@@ -18,6 +19,7 @@ mod files;
 mod history;
 mod projects;
 mod sharing;
+mod synctex;
 mod ws_proxy;
 
 use std::collections::HashMap;
@@ -102,6 +104,7 @@ async fn main() {
         .merge(history::routes())
         .merge(comments::routes())
         .merge(chat::routes())
+        .merge(archive::routes())
         // Unknown API paths answer with the JSON envelope, never the SPA.
         .fallback(api_not_found);
 

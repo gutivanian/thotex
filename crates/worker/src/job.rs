@@ -1,4 +1,4 @@
-//! Single build-job lifecycle: snapshot -> compile -> validate -> cleanup.
+//! Single build-job lifecycle: sync sources -> compile -> validate -> store.
 //!
 //! The compiler is spawned with an explicit argv (never a shell), in its own
 //! process group, with a cleared-and-rebuilt environment, optionally dropped
@@ -37,6 +37,39 @@ pub struct ClaimedJob {
     pub project_id: Uuid,
     pub engine: String,
     pub root_file: String,
+    /// "Recompile from scratch": drop the project's compile cache first.
+    pub clean: bool,
+}
+
+/// Where a build runs. Projects compile in a persistent per-project directory
+/// (`<work_root>/cache/<project_id>`) so .aux/.toc/.bbl files and font caches
+/// carry over and a recompile usually needs a single pass. The worker runs
+/// one job at a time, so a project's cache is never used by two builds.
+struct Workspace {
+    root: PathBuf,
+}
+
+impl Workspace {
+    fn src(&self) -> PathBuf {
+        self.root.join("src")
+    }
+    fn out(&self) -> PathBuf {
+        self.root.join("out")
+    }
+
+    /// After the build: a failed, timed-out or cancelled run may leave a
+    /// half-written .aux behind, which would break the next build, so the
+    /// outputs are dropped (the sources stay for the next sync).
+    async fn release(&self, ok: bool) {
+        if !ok {
+            remove_dir_contents(&self.out()).await;
+        }
+    }
+}
+
+/// Compile cache directory of a project.
+pub fn cache_dir(config: &WorkerConfig, project_id: Uuid) -> PathBuf {
+    PathBuf::from(&config.work_root).join("cache").join(project_id.to_string())
 }
 
 enum Outcome {
@@ -45,8 +78,8 @@ enum Outcome {
     CancelRequested,
 }
 
-/// Run one claimed job to a terminal state. Always cleans the job's scratch
-/// directory; artifacts are copied out before cleanup.
+/// Run one claimed job to a terminal state in the project's compile
+/// directory; artifacts are copied out to durable storage.
 pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> Result<(), String> {
     if !ENGINES.contains(&job.engine.as_str()) {
         return finish_failed(
@@ -75,19 +108,36 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     .map_or(DEFAULT_TIMEOUT_SECS, |(t,)| t)
     .clamp(10, 600);
 
-    let job_dir = PathBuf::from(&config.work_root).join(job.id.to_string());
-    let src_dir = job_dir.join("src");
-    let out_dir = job_dir.join("out");
-    let texmf_dir = job_dir.join("texmfvar");
-    let fcache_dir = job_dir.join("fcache");
-    for dir in [&src_dir, &out_dir, &texmf_dir, &fcache_dir] {
+    let ws = Workspace { root: cache_dir(config, job.project_id) };
+    let job_dir = ws.root.clone();
+    let src_dir = ws.src();
+    let out_dir = ws.out();
+    // Engine or main document changed, or a clean build was asked for: the
+    // previous outputs do not apply.
+    let meta = format!("engine={}\nroot={}\n", job.engine, job.root_file);
+    let meta_path = job_dir.join("cache.meta");
+    let previous_meta = tokio::fs::read_to_string(&meta_path).await.ok();
+    let cache_note = if job.clean {
+        let _ = tokio::fs::remove_dir_all(&job_dir).await;
+        "cleared (recompile from scratch)"
+    } else if previous_meta.as_deref() != Some(meta.as_str()) {
+        remove_dir_contents(&out_dir).await;
+        if previous_meta.is_some() { "reset (engine or main document changed)" } else { "fresh" }
+    } else {
+        "reused"
+    };
+    for dir in [&src_dir, &out_dir, &job_dir.join("texmfvar"), &job_dir.join("fcache")] {
         tokio::fs::create_dir_all(dir)
             .await
             .map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     }
+    tokio::fs::write(&meta_path, &meta)
+        .await
+        .map_err(|e| format!("write cache meta: {e}"))?;
 
-    // --- Snapshot: materialize the project's files from the database. ---
-    // Binary files (images, PDFs) carry their bytes in content_bytes.
+    // --- Snapshot: sync the project's files from the database into src/. ---
+    // Binary files (images, PDFs) carry their bytes in content_bytes. Only
+    // changed files are rewritten; files no longer in the project are removed.
     let files: Vec<(String, String, Option<Vec<u8>>)> =
         sqlx::query_as("SELECT path, content, content_bytes FROM files WHERE project_id = $1")
             .bind(job.project_id)
@@ -96,6 +146,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
             .map_err(|e| format!("load files: {e}"))?;
 
     let mut written = 0usize;
+    let mut wanted: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     for (path, content, bytes) in &files {
         let rel = match thotex_common::validate_relative_path(path) {
             Ok(p) => p,
@@ -114,19 +165,33 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
             eprintln!("build {}: path escapes srcdir, skipped: {rel}", job.id);
             continue;
         }
+        let data: &[u8] = bytes.as_deref().unwrap_or(content.as_bytes());
+        wanted.insert(dest.clone());
+        written += 1;
+        if tokio::fs::read(&dest).await.is_ok_and(|old| old == data) {
+            continue;
+        }
         if let Some(parent) = dest.parent() {
+            // A stale file where a folder is now needed goes.
+            for anc in parent.ancestors().take_while(|a| *a != src_dir.as_path()) {
+                if tokio::fs::symlink_metadata(anc).await.is_ok_and(|m| !m.is_dir()) {
+                    let _ = tokio::fs::remove_file(anc).await;
+                }
+            }
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| format!("mkdir parent: {e}"))?;
         }
-        let data: &[u8] = bytes.as_deref().unwrap_or(content.as_bytes());
+        if tokio::fs::metadata(&dest).await.is_ok_and(|m| m.is_dir()) {
+            let _ = tokio::fs::remove_dir_all(&dest).await;
+        }
         tokio::fs::write(&dest, data)
             .await
             .map_err(|e| format!("write {rel}: {e}"))?;
-        written += 1;
     }
+    prune_stale(&src_dir, &wanted).await;
     if written == 0 {
-        cleanup(&job_dir).await;
+        ws.release(false).await;
         return finish_failed(
             pool,
             job.id,
@@ -172,7 +237,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
 
     // A cancel that arrived during PREPARING is honored before spawning.
     if is_cancel_requested(pool, job.id).await? {
-        cleanup(&job_dir).await;
+        ws.release(false).await;
         return finish_cancelled(
             pool,
             job.id,
@@ -191,8 +256,13 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         .and_then(|s| s.to_str())
         .unwrap_or("main")
         .to_string();
+    for ext in ["pdf", "synctex.gz"] {
+        let _ = tokio::fs::remove_file(out_dir.join(format!("{stem}.{ext}"))).await;
+    }
+    let reused_aux = tokio::fs::metadata(out_dir.join(format!("{stem}.aux"))).await.is_ok();
     let mut pass = 1u32;
     let mut bib_ran = false;
+    let mut bib_note = "none";
     let mut bib_log = String::new();
     let (outcome, stdout, stderr) = loop {
         let mut child = spawn_compiler(config, &engine_bin, &job, &src_dir, &out_dir, &job_dir, drop_privs)
@@ -206,7 +276,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
             match supervise(pool, job.id, &mut child, out_reader, err_reader, deadline).await {
                 Ok(t) => t,
                 Err(e) => {
-                    cleanup(&job_dir).await;
+                    ws.release(false).await;
                     return finish_failed(pool, job.id, "WORKER_ERROR", e, String::new()).await;
                 }
             };
@@ -215,8 +285,27 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         // .bcf, run biber or bibtex once, then two more passes so citation
         // labels resolve.
         if succeeded && pass == 1 && !bib_ran {
-            if let Some(tool) = bibliography_tool(&out_dir, &stem).await {
+            let tool = bibliography_tool(&out_dir, &stem).await;
+            let fingerprint = match &tool {
+                Some(t) => Some(bib_fingerprint(t, &src_dir, &out_dir, &stem).await),
+                None => None,
+            };
+            let stamp = job_dir.join("bib.stamp");
+            let unchanged = match &fingerprint {
+                Some(fp) => {
+                    tokio::fs::read_to_string(&stamp).await.is_ok_and(|old| &old == fp)
+                        && tokio::fs::metadata(out_dir.join(format!("{stem}.bbl"))).await.is_ok()
+                }
+                None => false,
+            };
+            if tool.is_some() && unchanged {
+                bib_note = "unchanged, skipped";
+            }
+            if let (Some(tool), false) = (tool, unchanged) {
                 bib_ran = true;
+                bib_note = "ran";
+                // Forget the last run until this one succeeds.
+                let _ = tokio::fs::remove_file(&stamp).await;
                 let (prog, args, env) = tool.command(config, &src_dir, &out_dir, &stem);
                 let mut child =
                     spawn_tool(config, &prog, &args, &out_dir, &job_dir, drop_privs, &env)
@@ -227,6 +316,9 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
                 let err_reader = tokio::spawn(async move { read_capped(e).await });
                 match supervise(pool, job.id, &mut child, out_reader, err_reader, deadline).await {
                     Ok((Outcome::Exited(st), bout, berr)) => {
+                        if let (true, Some(fp)) = (st.success(), &fingerprint) {
+                            let _ = tokio::fs::write(&stamp, fp).await;
+                        }
                         bib_log = format!(
                             "\n--- {} (exit {st}) ---\n{}{}",
                             tool.name(),
@@ -238,7 +330,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
                     }
                     Ok((other, bout, berr)) => break (other, bout, berr),
                     Err(e) => {
-                        cleanup(&job_dir).await;
+                        ws.release(false).await;
                         return finish_failed(pool, job.id, "WORKER_ERROR", e, String::new()).await;
                     }
                 }
@@ -253,15 +345,21 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         break (outcome, stdout, stderr);
     };
 
-    let mut log = format!("[thotex-worker] sandbox: {}\n", config.sandbox_note);
+    let cache_note = if cache_note == "reused" && !reused_aux { "fresh" } else { cache_note };
+    let mut log = format!(
+        "[thotex-worker] sandbox: {}\n[thotex-worker] cache: {cache_note}\n",
+        config.sandbox_note
+    );
     log.push_str(&String::from_utf8_lossy(&stdout));
     log.push_str(&bib_log);
+    log.push_str(&format!("\n[thotex-worker] passes: {pass}; bibliography: {bib_note}\n"));
     if !stderr.is_empty() {
         log.push_str("\n--- stderr ---\n");
         log.push_str(&String::from_utf8_lossy(&stderr));
     }
     let log = tail_bytes(&log, LOG_TAIL_BYTES);
 
+    let ok = matches!(outcome, Outcome::Exited(status) if status.success());
     let result = match outcome {
         Outcome::CancelRequested => {
             finish_cancelled(pool, job.id, append_note(log, "cancelled by user")).await
@@ -291,14 +389,31 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         }
     };
 
-    cleanup(&job_dir).await;
+    ws.release(ok && result.is_ok()).await;
+    if let Err(e) = sqlx::query("UPDATE builds SET cached = $2 WHERE id = $1")
+        .bind(job.id)
+        .bind(cache_note == "reused")
+        .execute(pool)
+        .await
+    {
+        // Before migration 007 the column does not exist yet.
+        eprintln!("build {}: record cache use: {e}", job.id);
+    }
     result
 }
 
 /// Mark a build FAILED (WORKER_ERROR) after `run_job` returned an internal
 /// error, and remove its scratch directory. Terminal builds are left alone.
 pub async fn fail_after_error(pool: &PgPool, config: &WorkerConfig, build_id: Uuid, error: &str) {
-    cleanup(&PathBuf::from(&config.work_root).join(build_id.to_string())).await;
+    let project: Option<(Uuid,)> = sqlx::query_as("SELECT project_id FROM builds WHERE id = $1")
+        .bind(build_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    if let Some((project_id,)) = project {
+        remove_dir_contents(&cache_dir(config, project_id).join("out")).await;
+    }
     let note = format!("\nthotex-worker: internal error, build aborted: {error}\n");
     let res = sqlx::query(
         "UPDATE builds
@@ -364,6 +479,18 @@ async fn validate_success(
     tokio::fs::copy(&pdf_path, &dest)
         .await
         .map_err(|e| format!("store artifact: {e}"))?;
+    // SyncTeX data plus the source directory its paths are relative to.
+    let synctex = out_dir.join(format!("{stem}.synctex.gz"));
+    if tokio::fs::metadata(&synctex).await.is_ok() {
+        let src_dir = out_dir.with_file_name("src");
+        let stored = tokio::fs::copy(&synctex, dest_dir.join("output.synctex.gz")).await.is_ok()
+            && tokio::fs::write(dest_dir.join("synctex.base"), src_dir.to_string_lossy().as_bytes())
+                .await
+                .is_ok();
+        if !stored {
+            eprintln!("build {}: could not store SyncTeX data", job.id);
+        }
+    }
 
     // Best-effort CDN upload: a failed upload never fails the build; the
     // local artifact remains the fallback served by the API.
@@ -416,6 +543,8 @@ fn spawn_compiler(
     let args: Vec<OsString> = vec![
         "-interaction=nonstopmode".into(),
         "-halt-on-error".into(),
+        // PDF <-> source positions for the editor's SyncTeX jumps.
+        "-synctex=1".into(),
         format!("-output-directory={}", out_dir.display()).into(),
         job.root_file.clone().into(),
     ];
@@ -777,9 +906,92 @@ async fn finish_cancelled(pool: &PgPool, build_id: Uuid, log: String) -> Result<
     finish_terminal(pool, build_id, "CANCELLED", None, log).await
 }
 
-/// Remove the job's scratch directory. Artifacts were already copied out.
-async fn cleanup(job_dir: &Path) {
-    if let Err(e) = tokio::fs::remove_dir_all(job_dir).await {
-        eprintln!("cleanup {}: {e}", job_dir.display());
+/// Empty a directory, keeping the directory itself.
+async fn remove_dir_contents(dir: &Path) {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let path = entry.path();
+        let res = match entry.file_type().await {
+            Ok(t) if t.is_dir() => tokio::fs::remove_dir_all(&path).await,
+            _ => tokio::fs::remove_file(&path).await,
+        };
+        if let Err(e) = res {
+            eprintln!("clear {}: {e}", path.display());
+        }
     }
+}
+
+/// Remove files under `src` that are no longer part of the project (and the
+/// folders left empty), so a deleted \input file cannot linger in the cache.
+async fn prune_stale(src: &Path, wanted: &std::collections::HashSet<PathBuf>) {
+    let mut stack = vec![src.to_path_buf()];
+    let mut dirs = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let path = entry.path();
+            match entry.file_type().await {
+                Ok(t) if t.is_dir() => {
+                    dirs.push(path.clone());
+                    stack.push(path);
+                }
+                _ => {
+                    if !wanted.contains(&path) {
+                        let _ = tokio::fs::remove_file(&path).await;
+                    }
+                }
+            }
+        }
+    }
+    // Deepest first; remove_dir only succeeds on empty folders.
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in dirs {
+        let _ = tokio::fs::remove_dir(&d).await;
+    }
+}
+
+/// What the bibliography run depends on: the citations the document asks
+/// for (.bcf, or the .aux citation lines) and every .bib/.bst source. The
+/// processor reruns only when this changes or the .bbl is missing.
+async fn bib_fingerprint(tool: &BibTool, src_dir: &Path, out_dir: &Path, stem: &str) -> String {
+    let mut h = Sha256::new();
+    match tool {
+        BibTool::Biber => {
+            h.update(tokio::fs::read(out_dir.join(format!("{stem}.bcf"))).await.unwrap_or_default());
+        }
+        BibTool::Bibtex => {
+            let aux = tokio::fs::read(out_dir.join(format!("{stem}.aux"))).await.unwrap_or_default();
+            for line in String::from_utf8_lossy(&aux).lines() {
+                if line.starts_with("\\citation") || line.starts_with("\\bibdata") || line.starts_with("\\bibstyle") {
+                    h.update(line.as_bytes());
+                    h.update(b"\n");
+                }
+            }
+        }
+    }
+    let mut sources = Vec::new();
+    let mut stack = vec![src_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let path = entry.path();
+            if entry.file_type().await.is_ok_and(|t| t.is_dir()) {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "bib" || e == "bst") {
+                sources.push(path);
+            }
+        }
+    }
+    sources.sort();
+    for path in sources {
+        h.update(path.to_string_lossy().as_bytes());
+        h.update(tokio::fs::read(&path).await.unwrap_or_default());
+    }
+    hex::encode(h.finalize())
 }

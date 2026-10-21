@@ -4,7 +4,7 @@
 //! separate `thotex-worker` process, which claims QUEUED rows from `builds`.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -36,6 +36,8 @@ pub fn routes() -> Router<AppState> {
         .route("/builds/{build_id}", get(get_build))
         .route("/builds/{build_id}/artifact", get(get_artifact))
         .route("/builds/{build_id}/cancel", post(cancel_build))
+        .route("/builds/{build_id}/synctex/forward", get(synctex_forward))
+        .route("/builds/{build_id}/synctex/inverse", get(synctex_inverse))
 }
 
 #[derive(Deserialize)]
@@ -44,6 +46,9 @@ struct CreateBuildRequest {
     root_file: Option<String>,
     #[serde(default)]
     engine: Option<String>,
+    /// Drop the project's compile cache first ("Recompile from scratch").
+    #[serde(default)]
+    clean: bool,
 }
 
 #[derive(Serialize)]
@@ -60,6 +65,10 @@ struct BuildStatusDto {
     completed_at: Option<DateTime<Utc>>,
     /// False once retention removed the PDF (or the build produced none).
     artifact_available: bool,
+    /// Whether the previous build's outputs were reused (incremental).
+    cached: Option<bool>,
+    /// Requested as "Recompile from scratch".
+    clean: bool,
 }
 
 type BuildRow = (
@@ -75,6 +84,8 @@ type BuildRow = (
     Option<DateTime<Utc>>, // completed_at
     Option<String>,        // artifact_path
     Option<String>,        // artifact_url (Cloudinary CDN; None = serve local)
+    Option<bool>,          // cached
+    bool,                  // clean
 );
 
 /// Fetch a build only if the caller can access its project (any role).
@@ -86,7 +97,8 @@ async fn owned_build(
 ) -> Result<BuildRow, ApiError> {
     let row: Option<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
-                b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url
+                b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url,
+                b.cached, b.clean
          FROM builds b
          JOIN projects p ON p.id = b.project_id
          WHERE b.id = $1
@@ -115,6 +127,8 @@ fn to_dto(row: &BuildRow) -> BuildStatusDto {
         started_at: row.8,
         completed_at: row.9,
         artifact_available: row.10.is_some() || row.11.is_some(),
+        cached: row.12,
+        clean: row.13,
     }
 }
 
@@ -157,14 +171,15 @@ async fn create_build(
              WHERE project_id = $1
                AND status IN ('QUEUED', 'PREPARING', 'RUNNING')
          )
-         INSERT INTO builds (project_id, engine, root_file)
-         SELECT $1, $2, $3 FROM active WHERE active.n < $4
+         INSERT INTO builds (project_id, engine, root_file, clean)
+         SELECT $1, $2, $3, $5 FROM active WHERE active.n < $4
          RETURNING id, status",
     )
     .bind(project_id)
     .bind(engine)
     .bind(&root_file)
     .bind(i64::from(max_active))
+    .bind(body.clean)
     .fetch_optional(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -201,7 +216,8 @@ async fn list_builds(
 
     let rows: Vec<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
-                ''::text AS log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url
+                ''::text AS log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url,
+                b.cached, b.clean
          FROM builds b
          WHERE b.project_id = $1
          ORDER BY b.created_at DESC",
@@ -302,4 +318,91 @@ async fn cancel_build(
     Ok(Json(
         json!({ "data": { "build_id": build_id, "status": status } }),
     ))
+}
+
+// ---- SyncTeX ----
+
+#[derive(Deserialize)]
+struct ForwardQuery {
+    file: String,
+    line: u32,
+}
+
+#[derive(Deserialize)]
+struct InverseQuery {
+    page: u32,
+    x: f64,
+    y: f64,
+}
+
+/// The build's SyncTeX data, parsed (any member; 404 for outsiders, for
+/// builds that are not SUCCEEDED and when retention removed the data).
+async fn load_synctex(
+    state: &AppState,
+    user_id: Uuid,
+    build_id: Uuid,
+) -> Result<crate::synctex::Synctex, ApiError> {
+    let row = owned_build(state, user_id, build_id).await?;
+    let unavailable = || {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "SYNCTEX_UNAVAILABLE",
+            "this build has no SyncTeX data; recompile to create it",
+        )
+    };
+    if row.2 != "SUCCEEDED" {
+        return Err(unavailable());
+    }
+    let dir = std::path::Path::new(&artifacts_dir()).join(build_id.to_string());
+    let gz = tokio::fs::read(dir.join("output.synctex.gz"))
+        .await
+        .map_err(|_| unavailable())?;
+    let base = tokio::fs::read_to_string(dir.join("synctex.base"))
+        .await
+        .map_err(|_| unavailable())?;
+    tokio::task::spawn_blocking(move || crate::synctex::Synctex::from_gz(&gz, base.trim()))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)
+}
+
+/// Source line -> PDF rectangles (PDF points, top-left origin).
+async fn synctex_forward(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(build_id): Path<Uuid>,
+    Query(q): Query<ForwardQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let file = thotex_common::validate_relative_path(&q.file)
+        .map_err(|e| ApiError::bad_request("INVALID_PATH", format!("invalid file: {e}")))?;
+    if q.line == 0 {
+        return Err(ApiError::bad_request("INVALID_LINE", "line starts at 1"));
+    }
+    let sync = load_synctex(&state, auth.user_id, build_id).await?;
+    let boxes = sync.forward(&file, q.line);
+    if boxes.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "NO_MATCH",
+            "nothing in the PDF comes from that line",
+        ));
+    }
+    Ok(Json(json!({ "data": { "page": boxes[0].page, "boxes": boxes } })))
+}
+
+/// PDF point -> source file and line.
+async fn synctex_inverse(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(build_id): Path<Uuid>,
+    Query(q): Query<InverseQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if q.page == 0 || !q.x.is_finite() || !q.y.is_finite() {
+        return Err(ApiError::bad_request("INVALID_POSITION", "page starts at 1; x and y must be numbers"));
+    }
+    let sync = load_synctex(&state, auth.user_id, build_id).await?;
+    let pos = sync.inverse(q.page, q.x, q.y).ok_or_else(|| {
+        ApiError::new(StatusCode::NOT_FOUND, "NO_MATCH", "no source text at that point")
+    })?;
+    Ok(Json(json!({ "data": { "file": pos.file, "line": pos.line } })))
 }
