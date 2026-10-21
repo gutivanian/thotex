@@ -1254,3 +1254,13 @@ Only `/home` survives a VM reboot/replacement. After a reboot, in order:
 - **Mirror path differs per host**: `mirror.cogentco.com/pub/linux/ubuntu`
   becomes `archive.ubuntu.com/ubuntu` (no `/pub/linux` prefix) — replacing
   only the host produces a 404 repo. Fix both parts with sed.
+
+### 22.3 TeX tools (2026-10-21)
+
+The code check, version comparison, exports, SVG figures and snippet
+previews use TeX Live programs that scheme-small does not include. Install
+them once with `deploy/dev/install-tex-tools.sh` (tlmgr into
+/home/hatch/texlive, so they survive reboots). ODT export also needs `zip`
+from apt, which a reboot removes. `GET /api/v1/tex/tools` shows what the API
+finds; the API reads TeX Live from `THOTEX_TEXBIN` (default
+`/home/hatch/texlive/2026/bin/x86_64-linux`).

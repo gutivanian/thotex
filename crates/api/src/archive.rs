@@ -48,7 +48,7 @@ pub fn routes() -> Router<AppState> {
 // ---- export ----
 
 /// `attachment` header with an ASCII fallback and the UTF-8 name (RFC 6266).
-fn attachment(name: &str, ext: &str) -> String {
+pub(crate) fn attachment(name: &str, ext: &str) -> String {
     let ascii: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })

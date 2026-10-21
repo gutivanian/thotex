@@ -31,6 +31,8 @@ const DEFAULT_KEEP: i32 = 20;
 const SWEEP_BATCH: i64 = 50;
 /// A project's compile cache is dropped after this long without a build.
 const CACHE_IDLE: Duration = Duration::from_secs(3 * 24 * 3600);
+/// How long diff and export builds (and their files) are kept.
+const TOOL_KEEP: &str = "2 days";
 
 pub async fn sweep(pool: &PgPool, config: &WorkerConfig) {
     let cdn = CloudinaryConfig::from_env();
@@ -47,6 +49,7 @@ pub async fn sweep(pool: &PgPool, config: &WorkerConfig) {
                     COALESCE((to_jsonb(p) ->> 'pdf_retention')::int, $1) AS keep
              FROM builds b JOIN projects p ON p.id = b.project_id
              WHERE b.status = 'SUCCEEDED'
+               AND COALESCE(to_jsonb(b) ->> 'kind', 'pdf') = 'pdf'
                AND (b.artifact_path IS NOT NULL OR b.artifact_url IS NOT NULL)
          ) t WHERE keep > 0 AND n > keep LIMIT $2",
     )
@@ -76,6 +79,25 @@ pub async fn sweep(pool: &PgPool, config: &WorkerConfig) {
             Ok(_) => pruned += 1,
             Err(e) => eprintln!("gc: clear artifact of {id}: {e}"),
         }
+    }
+
+    // 1b. Tool builds are short-lived: previews after an hour, diffs and
+    // exports after TOOL_KEEP. Their rows go; step 3 removes the files.
+    if let Err(e) = sqlx::query(
+        "DELETE FROM builds WHERE id IN (
+             SELECT id FROM builds
+             WHERE COALESCE(to_jsonb(builds) ->> 'kind', 'pdf') <> 'pdf'
+               AND status IN ('SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED')
+               AND created_at < now() - CASE WHEN to_jsonb(builds) ->> 'kind' = 'preview'
+                                             THEN interval '1 hour' ELSE $1::interval END
+             LIMIT $2)",
+    )
+    .bind(TOOL_KEEP)
+    .bind(SWEEP_BATCH * 4)
+    .execute(pool)
+    .await
+    {
+        eprintln!("gc: drop old tool builds: {e}");
     }
 
     // 2. Legacy public CDN copies (artifact_url is a URL, not a cdn: reference).

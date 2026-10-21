@@ -1646,3 +1646,43 @@ call; the server never stores it. GitHub failures map to `GITHUB_*` codes
   `<<<<<<< ThoTeX` / `=======` / `>>>>>>> GitHub` markers.
 - `POST /projects/import/github` `{repo, branch?, name?}` → 201: the branch
   becomes a new project, linked at its head commit.
+
+## Appendix — TeX tools (2026-10-21)
+
+Builds carry a `kind` (`pdf` | `diff` | `html` | `odt` | `arxiv` | `preview`,
+migration 010). `GET /projects/{id}/builds` lists `pdf` builds only;
+`?kind=tools` lists diffs and exports. Previews have their own limit (two
+active per project; a new preview cancels queued ones) and are removed after
+an hour, diffs and exports after two days. All need any project role
+(like compiling). Missing TeX Live tools fail the build with `TOOL_MISSING`.
+
+- `GET /tex/tools` → `{lint, diff, html, odt, arxiv, svg, preview}`: which
+  tools are installed (see `deploy/dev/install-tex-tools.sh`).
+- `GET /tex/packages` → `{packages, classes}` installed (from ls-R).
+- `GET /tex/packages/{name}` → `{name, installed, found, caption,
+  description, version, doc_url, ctan_url}` (CTAN JSON API, cached a day).
+- `GET /tex/fonts` → `{fonts: [{family, source: texlive|system, styles:
+  [{style, id}]}]}`; `GET /tex/fonts/{id}` → the font file.
+- `POST /projects/{id}/lint` `{text}` → `{items: [{line, column, length,
+  code, severity, message}]}` (ChkTeX, stdin only, 8 s, 60/min per user;
+  `TEXT_TOO_LARGE`, `RATE_LIMITED`, `LINT_TIMEOUT`).
+- `POST /projects/{id}/diff` `{version_id | at | branch, root_file?}` → 201
+  `{build_id}`: latexdiff against the project as of a history version or
+  time (text files), or a git branch. `INVALID_COMPARISON`,
+  `NO_OLD_VERSION`, `NO_BRANCH`, `TOO_LARGE`; worker codes `DIFF_FAILED`.
+- `POST /projects/{id}/exports` `{format: html|odt|arxiv, root_file?}` →
+  201 `{build_id}`: compile, then make4ht (HTML with MathJax, ODT) or
+  latexpand (main file flattened, .bbl inlined, plus every project file the
+  compile read). Worker code `EXPORT_FAILED`.
+- `POST /projects/{id}/preview` `{preamble, body, format?: pdf|svg,
+  root_file?}` → 201 `{build_id}`: the body typeset alone (preview package,
+  tight page) after the preamble; SVG via DVI + dvisvgm. `INVALID_PREVIEW`.
+- `GET /builds/{id}/export` → the diff or preview PDF, the SVG, the .odt or
+  a zip (HTML, arXiv). Served as attachments with `Content-Security-Policy:
+  sandbox`. `EXPORT_GONE` after cleanup, `NOT_AN_EXPORT` for `pdf` builds.
+- `POST /builds/{id}/synctex/lines` `{lines: [{file, line}]}` (≤ 300) →
+  `{lines: [{file, line, boxes}]}` (bad boxes in the PDF).
+
+Worker hardening in the same change: artifacts (PDF, SyncTeX, exports) are
+copied only when they are regular files, so a symlink a compiler run
+creates (LuaTeX can) never makes the worker copy a host file.

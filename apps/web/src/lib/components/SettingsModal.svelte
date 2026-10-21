@@ -55,7 +55,7 @@
 		{ id: 'appearance', label: 'Appearance', icon: 'contrast' }
 	];
 
-	type BoolKey = 'autoComplete' | 'closeBrackets' | 'lineWrapping' | 'codeCheck' | 'autoCompile';
+	type BoolKey = 'autoComplete' | 'closeBrackets' | 'lineWrapping' | 'codeCheck' | 'chktex' | 'autoCompile';
 
 	function toggle(key: BoolKey) {
 		prefs[key] = !prefs[key];
@@ -66,7 +66,8 @@
 		{ key: 'autoComplete', title: 'Auto-complete', desc: 'Suggest LaTeX commands, environments and snippets while typing' },
 		{ key: 'closeBrackets', title: 'Auto-close brackets', desc: 'Insert closing brackets and \\end{…} automatically' },
 		{ key: 'lineWrapping', title: 'Wrap long lines', desc: 'Soft-wrap lines to the editor width' },
-		{ key: 'codeCheck', title: 'Code check', desc: 'Underline unmatched environments, braces and duplicate labels as you type' }
+		{ key: 'codeCheck', title: 'Code check', desc: 'Underline unmatched environments, braces and duplicate labels as you type' },
+		{ key: 'chktex', title: 'Style check (ChkTeX)', desc: 'Typographic warnings: spacing, dashes, quotes, ellipses' }
 	];
 
 	const themes: { id: ThemeChoice; label: string; icon: IconName }[] = [

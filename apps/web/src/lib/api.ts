@@ -908,3 +908,152 @@ export async function aiAssist(
 ): Promise<{ text: string; replaces_selection: boolean }> {
 	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/ai/assist`, { method: 'POST', body });
 }
+
+// ---- TeX tools ----
+
+/** Which server-side TeX tools are installed. */
+export interface TexTools {
+	lint: boolean;
+	diff: boolean;
+	html: boolean;
+	odt: boolean;
+	arxiv: boolean;
+	svg: boolean;
+	preview: boolean;
+}
+
+export async function texTools(): Promise<TexTools> {
+	return request<TexTools>('/api/v1/tex/tools');
+}
+
+export interface LintItem {
+	line: number;
+	column: number;
+	length: number;
+	code: number;
+	severity: 'error' | 'warning' | 'info';
+	message: string;
+}
+
+/** chktex on a file's text. */
+export async function lintText(projectId: string, text: string): Promise<LintItem[]> {
+	const r = await request<{ items: LintItem[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/lint`, {
+		method: 'POST',
+		body: { text }
+	});
+	return r.items ?? [];
+}
+
+export async function installedPackages(): Promise<{ packages: string[]; classes: string[] }> {
+	return request('/api/v1/tex/packages');
+}
+
+export interface PackageInfo {
+	name: string;
+	installed: boolean;
+	found: boolean;
+	caption: string | null;
+	description: string | null;
+	version: string | null;
+	doc_url: string;
+	ctan_url: string;
+}
+
+export async function packageInfo(name: string): Promise<PackageInfo> {
+	return request<PackageInfo>(`/api/v1/tex/packages/${encodeURIComponent(name)}`);
+}
+
+export interface FontFamily {
+	family: string;
+	source: 'texlive' | 'system';
+	styles: { style: string; id: string }[];
+}
+
+export async function listFonts(): Promise<FontFamily[]> {
+	return (await request<{ fonts: FontFamily[] }>('/api/v1/tex/fonts')).fonts ?? [];
+}
+
+export async function fetchFontFile(id: string): Promise<ArrayBuffer> {
+	return (await rawFetch(`/api/v1/tex/fonts/${encodeURIComponent(id)}`)).arrayBuffer();
+}
+
+/** Change-marked PDF against a history version, a time or a branch. */
+export async function createDiff(
+	projectId: string,
+	against: { version_id?: string; at?: string; branch?: string },
+	root_file?: string
+): Promise<CreateBuildResult> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/diff`, { method: 'POST', body: { ...against, root_file } });
+}
+
+export async function createExport(projectId: string, format: 'html' | 'odt' | 'arxiv', root_file?: string): Promise<CreateBuildResult> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/exports`, { method: 'POST', body: { format, root_file } });
+}
+
+export async function createPreview(
+	projectId: string,
+	preamble: string,
+	body: string,
+	format: 'pdf' | 'svg' = 'pdf',
+	root_file?: string
+): Promise<CreateBuildResult> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/preview`, {
+		method: 'POST',
+		body: { preamble, body, format, root_file }
+	});
+}
+
+/** Diff, export and preview builds of a project (newest first). */
+export async function listToolBuilds(projectId: string): Promise<BuildRecord[]> {
+	const r = await request<{ builds: BuildRecord[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/builds`, {
+		query: { kind: 'tools' }
+	});
+	return r.builds ?? [];
+}
+
+/** The file a tool build produced, with its download name. */
+export async function fetchExport(buildId: string): Promise<{ blob: Blob; name: string }> {
+	const res = await rawFetch(`/api/v1/builds/${encodeURIComponent(buildId)}/export`);
+	const cd = res.headers.get('Content-Disposition') ?? '';
+	const star = cd.match(/filename\*=UTF-8''([^;]+)/i);
+	const plain = cd.match(/filename="([^"]+)"/i);
+	return { blob: await res.blob(), name: star ? decodeURIComponent(star[1]) : (plain?.[1] ?? 'export') };
+}
+
+/** Save a blob through the browser. */
+export function saveBlob(blob: Blob, name: string): void {
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement('a');
+	a.href = url;
+	a.download = name;
+	document.body.appendChild(a);
+	a.click();
+	a.remove();
+	setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** Wait for a build to finish (polling). */
+export async function waitForBuild(buildId: string, signal?: AbortSignal, timeoutMs = 300_000): Promise<BuildRecord> {
+	const end = Date.now() + timeoutMs;
+	let delay = 400;
+	for (;;) {
+		if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+		const b = await getBuild(buildId);
+		if (['SUCCEEDED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(b.status)) return b;
+		if (Date.now() > end) throw new ApiError(0, 'The build is taking too long');
+		await new Promise((r) => setTimeout(r, delay));
+		delay = Math.min(delay * 1.4, 2000);
+	}
+}
+
+/** PDF rectangles of several source lines of a build (bad boxes). */
+export async function synctexLines(
+	buildId: string,
+	lines: { file: string; line: number }[]
+): Promise<{ file: string; line: number; boxes: PdfBox[] }[]> {
+	const r = await request<{ lines: { file: string; line: number; boxes: PdfBox[] }[] }>(
+		`/api/v1/builds/${encodeURIComponent(buildId)}/synctex/lines`,
+		{ method: 'POST', body: { lines } }
+	);
+	return r.lines ?? [];
+}

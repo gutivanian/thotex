@@ -796,6 +796,20 @@ fn valid_branch(raw: &str) -> Result<String, ApiError> {
     }
 }
 
+/// Text files of a branch (for comparing with it), with `main` brought up to
+/// date with the project first. NO_BRANCH when it does not exist.
+pub(crate) async fn branch_text_files(state: &AppState, project_id: Uuid, name: &str) -> Result<Vec<(String, Vec<u8>)>, ApiError> {
+    let name = valid_branch(name)?;
+    let (repo, lock) = prepared(state, project_id).await?;
+    let _g = lock.lock().await;
+    export(state, project_id, &repo, None, "Changes from ThoTeX").await?;
+    let commit = rev(&repo, &format!("refs/heads/{name}"))
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "NO_BRANCH", "no such branch"))?;
+    let files = commit_files(&repo, &commit).await.map_err(internal)?;
+    Ok(files.into_iter().filter(|(_, b)| std::str::from_utf8(b).is_ok() && !b.contains(&0)).collect())
+}
+
 /// Repository with `main` matching the project, under the project lock.
 async fn prepared(_state: &AppState, project_id: Uuid) -> Result<(PathBuf, Arc<tokio::sync::Mutex<()>>), ApiError> {
     let repo = ensure_repo(project_id).await?;

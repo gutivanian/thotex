@@ -19,6 +19,9 @@
 		deleteFile,
 		createBuild,
 		getBuild,
+		texTools,
+		synctexLines,
+		type TexTools,
 		fetchArtifactBlob,
 		cancelBuild,
 		listBuilds,
@@ -79,6 +82,13 @@
 	import GithubPanel from '$lib/components/GithubPanel.svelte';
 	import GitPanel from '$lib/components/GitPanel.svelte';
 	import CommandPalette, { type Command } from '$lib/components/CommandPalette.svelte';
+	import CompareDialog from '$lib/components/CompareDialog.svelte';
+	import ExportDialog from '$lib/components/ExportDialog.svelte';
+	import FontBrowser from '$lib/components/FontBrowser.svelte';
+	import LivePreview from '$lib/components/LivePreview.svelte';
+	import Presentation from '$lib/components/Presentation.svelte';
+	import type { BadBox } from '$lib/components/PdfViewer.svelte';
+	import { snippetAt, preambleOf, type Snippet as TexSnippet } from '$lib/latex/snippet';
 	import ReferencesPanel from '$lib/components/ReferencesPanel.svelte';
 	import LinkedFilesDialog from '$lib/components/LinkedFilesDialog.svelte';
 	import AiAssistPanel from '$lib/components/AiAssistPanel.svelte';
@@ -333,6 +343,12 @@
 	let showRefs = $state(false);
 	let showLinked = $state(false);
 	let showWordCount = $state(false);
+	let showCompare = $state(false);
+	let showExport = $state(false);
+	let showFonts = $state(false);
+	let presenting = $state(false);
+	/** Server-side TeX tools that are installed. */
+	let tools = $state<TexTools | null>(null);
 	let confirmDelete = $state<string | null>(null);
 	let folderDialog = $state<string | null>(null);
 	let projectSettings = $state<ProjectSettings | null>(null);
@@ -502,6 +518,7 @@
 			files = filesResult;
 			me = meResult;
 			void aiStatus().then((r) => (aiEnabled = r.enabled)).catch(() => (aiEnabled = false));
+			void texTools().then((t) => (tools = t)).catch(() => (tools = null));
 			void rebuildRefIndex();
 			void loadComments();
 			void pollChat();
@@ -1263,6 +1280,120 @@
 		cursorLine = line;
 		cursorCol = col;
 		if (editorView) heading = currentHeading(editorView);
+		if (prefs.livePreview) scheduleSnippet();
+	}
+
+	// ---- live preview ----
+	let liveSnippet = $state<TexSnippet | null>(null);
+	let snippetTimer: ReturnType<typeof setTimeout> | undefined;
+	function scheduleSnippet() {
+		clearTimeout(snippetTimer);
+		snippetTimer = setTimeout(() => {
+			const v = editorView;
+			if (!v || !activePath || !/\.tex$/i.test(activePath)) {
+				liveSnippet = null;
+				return;
+			}
+			const next = snippetAt(v.state.doc.toString(), v.state.selection.main.head);
+			if (next?.body !== liveSnippet?.body) liveSnippet = next;
+		}, 250);
+	}
+	$effect(() => {
+		if (prefs.livePreview) scheduleSnippet();
+	});
+
+	let rootCache: { at: number; text: string } | null = null;
+	/** The main document's preamble: live text when it is open, else saved. */
+	async function rootPreamble(): Promise<string | null> {
+		if (activePath === rootFile && editorView) return preambleOf(editorView.state.doc.toString());
+		if (!rootCache || Date.now() - rootCache.at > 20_000) {
+			rootCache = { at: Date.now(), text: await getFileContent(projectId, rootFile) };
+		}
+		return preambleOf(rootCache.text);
+	}
+
+	function toggleLivePreview() {
+		prefs.livePreview = !prefs.livePreview;
+		savePrefs();
+		if (prefs.livePreview) scheduleSnippet();
+	}
+
+	// ---- fonts ----
+	/** Make a family the main font of the main document (fontspec). */
+	async function useMainFont(family: string) {
+		showFonts = false;
+		if (activePath !== rootFile) await openFile(rootFile);
+		for (let i = 0; i < 40 && !(editorView && activePath === rootFile); i++) await new Promise((r) => setTimeout(r, 100));
+		const v = editorView;
+		if (!v || activePath !== rootFile) return;
+		const text = v.state.doc.toString();
+		const begin = text.indexOf('\\begin{document}');
+		if (begin < 0) {
+			toast(`No \\begin{document} in ${rootFile}`, 'error');
+			return;
+		}
+		const set = /\\setmainfont(\[[^\]]*\])?\{[^}]*\}/.exec(text.slice(0, begin));
+		if (set) {
+			v.dispatch({ changes: { from: set.index, to: set.index + set[0].length, insert: `\\setmainfont{${family}}` } });
+		} else {
+			const fontspec = /\\usepackage(\[[^\]]*\])?\{fontspec\}/.test(text.slice(0, begin));
+			v.dispatch({ changes: { from: begin, insert: `${fontspec ? '' : '\\usepackage{fontspec}\n'}\\setmainfont{${family}}\n` } });
+		}
+		toast(`Main font: ${family}`, 'success');
+	}
+
+	// ---- bad boxes ----
+	let badBoxes = $state<BadBox[]>([]);
+	let badBoxesFor = '';
+	$effect(() => {
+		const id = pdfBuildId;
+		const on = prefs.badBoxes;
+		if (!on || !id) {
+			badBoxes = [];
+			badBoxesFor = '';
+			return;
+		}
+		if (badBoxesFor === id) return;
+		badBoxesFor = id;
+		void loadBadBoxes(id);
+	});
+
+	async function loadBadBoxes(id: string) {
+		try {
+			const rec = logBuild?.id === id && logBuild.log ? logBuild : await getBuild(id);
+			const entries = parseTexLog(rec.log).info.filter((e) => /^(Overfull|Underfull) \\hbox/.test(e.message) && e.file && e.line);
+			const keys = new Map<string, (typeof entries)[number]>();
+			for (const e of entries) keys.set(`${e.file}:${e.line}`, e);
+			const lines = [...keys.values()].slice(0, 300).map((e) => ({ file: e.file!, line: e.line! }));
+			if (lines.length === 0) {
+				if (badBoxesFor === id) badBoxes = [];
+				return;
+			}
+			const found = await synctexLines(id, lines);
+			if (badBoxesFor !== id) return;
+			badBoxes = found.flatMap((f) => {
+				const e = keys.get(`${f.file}:${f.line}`)!;
+				return f.boxes.map((b) => ({ ...b, message: e.message, file: f.file, line: f.line, overfull: e.message.startsWith('Overfull') }));
+			});
+		} catch {
+			if (badBoxesFor === id) badBoxes = [];
+		}
+	}
+
+	function toggleBadBoxes() {
+		prefs.badBoxes = !prefs.badBoxes;
+		savePrefs();
+	}
+
+	async function savePagePng() {
+		const b = await pdfViewer?.pagePng(pdfPage, 200);
+		if (!b) return;
+		const a = document.createElement('a');
+		const url = URL.createObjectURL(b);
+		a.href = url;
+		a.download = `${projectName.replace(/[^\w.-]+/g, '_') || 'document'}-page${pdfPage}.png`;
+		a.click();
+		setTimeout(() => URL.revokeObjectURL(url), 10_000);
 	}
 
 	/** Server limit for one uploaded file. */
@@ -1627,10 +1758,12 @@
 		{ kind: 'separator' },
 		{ label: 'Save', icon: 'save', shortcut: 'Ctrl+S', disabled: dirtyPaths.length === 0 || !canWrite, onSelect: () => void doSave() },
 		{ label: 'History', icon: 'history', onSelect: () => openSide('versions') },
+		{ label: 'Compare versions', icon: 'arrow-left-right', onSelect: () => (showCompare = true) },
 		{ label: 'Word count', icon: 'hash', disabled: !active, onSelect: () => (showWordCount = true) },
 		{ kind: 'separator' },
 		{ label: 'Download PDF', icon: 'download', disabled: !pdfUrl, onSelect: downloadPdf },
 		{ label: 'Download source (.zip)', icon: 'download', onSelect: () => void downloadProjectZip(projectId, projectName).catch((e) => fail('Download failed', e)) },
+		{ label: 'Export', icon: 'external', onSelect: () => (showExport = true) },
 		{ label: 'Make a copy', icon: 'copy', onSelect: () => void makeCopy() },
 		{ label: 'References', icon: 'book', onSelect: () => (showRefs = true) },
 		{ label: 'Linked files', icon: 'link', onSelect: () => (showLinked = true) },
@@ -1707,7 +1840,12 @@
 				prefs.pdfInvert = !prefs.pdfInvert;
 				savePrefs();
 			}
-		}
+		},
+		{ label: 'Bad boxes in PDF', icon: 'alert-triangle', checked: prefs.badBoxes, onSelect: toggleBadBoxes },
+		{ label: 'Live preview', icon: 'image', checked: prefs.livePreview, disabled: tools !== null && !tools.preview, onSelect: toggleLivePreview },
+		{ kind: 'separator' },
+		{ label: 'Present', icon: 'play', disabled: !pdfUrl, onSelect: () => (presenting = true) },
+		{ label: 'Save page as PNG', icon: 'image', disabled: !pdfUrl, onSelect: () => void savePagePng() }
 	]);
 
 	const formatMenu = $derived<MenuItem[]>([
@@ -1715,6 +1853,7 @@
 		{ label: 'Italics', icon: 'italic', shortcut: 'Ctrl+I', disabled: noEdit, onSelect: ed((v) => wrap(v, '\\textit{', '}')) },
 		{ label: 'Bullet list', icon: 'list', disabled: noEdit, onSelect: ed((v) => insertList(v, 'itemize')) },
 		{ label: 'Numbered list', icon: 'list-ordered', disabled: noEdit, onSelect: ed((v) => insertList(v, 'enumerate')) },
+		{ label: 'Fonts', icon: 'bold', onSelect: () => (showFonts = true) },
 		{ kind: 'separator' },
 		{
 			label: 'Paragraph styles',
@@ -2103,6 +2242,8 @@
 									spellLanguage={prefs.spellLanguage}
 									visual={prefs.visualMode}
 									refIndex={() => refIndex}
+									{projectId}
+									chktex={prefs.chktex && !!tools?.lint}
 									extraExtensions={collabOn ? collabExtensions : []}
 								/>
 							{/key}
@@ -2112,6 +2253,16 @@
 								<p>Pick a file from the tree{canWrite ? ', or start a new one' : ''}.</p>
 								<button hidden={!canWrite} class="btn primary" onclick={() => (pathDialog = { mode: 'new', initial: '' })}><Icon name="file-plus" /> New file</button>
 							</div>
+						{/if}
+						{#if prefs.livePreview && activePath && /\.tex$/i.test(activePath)}
+							<LivePreview
+								{projectId}
+								{rootFile}
+								snippet={liveSnippet}
+								getPreamble={rootPreamble}
+								svgAvailable={!!tools?.svg}
+								onClose={toggleLivePreview}
+							/>
 						{/if}
 					</div>
 					<footer class="statusbar">
@@ -2208,6 +2359,14 @@
 							</Menu>
 							<button
 								class="icon-btn"
+								class:active={prefs.badBoxes}
+								aria-pressed={prefs.badBoxes}
+								title="Bad boxes"
+								aria-label="Bad boxes"
+								onclick={toggleBadBoxes}><Icon name="alert-triangle" />{#if prefs.badBoxes && badBoxes.length}<span class="bb-count">{badBoxes.length}</span>{/if}</button
+							>
+							<button
+								class="icon-btn"
 								class:active={prefs.pdfInvert}
 								aria-pressed={prefs.pdfInvert}
 								title="Dark PDF preview"
@@ -2242,6 +2401,8 @@
 								bind:scale={pdfScale}
 								emptyMessage={`Press Recompile (Ctrl+Enter) to typeset ${rootFile}.`}
 								onPdfDblClick={(pg, x, y) => void syncToSource(pg, x, y)}
+								badBoxes={prefs.badBoxes ? badBoxes : []}
+								onBadBoxClick={(b) => void jumpToSource(b.file, b.line)}
 							/>
 						{/if}
 					</div>
@@ -2344,6 +2505,39 @@
 <CommandPalette open={showPalette} commands={paletteCommands} onClose={() => (showPalette = false)} />
 
 <ReferencesPanel open={showRefs} {bibFiles} onClose={() => (showRefs = false)} onAdd={addReferences} onSessionError={sessionExpired} />
+
+<CompareDialog
+	open={showCompare}
+	{projectId}
+	{rootFile}
+	available={!!tools?.diff}
+	onClose={() => (showCompare = false)}
+	onSessionError={sessionExpired}
+/>
+
+<ExportDialog
+	open={showExport}
+	{projectId}
+	{projectName}
+	{rootFile}
+	{tools}
+	{pdfUrl}
+	onClose={() => (showExport = false)}
+	onSessionError={sessionExpired}
+/>
+
+<FontBrowser
+	open={showFonts}
+	engine={projectSettings?.engine ?? 'xelatex'}
+	{canWrite}
+	onClose={() => (showFonts = false)}
+	onUse={(f) => void useMainFont(f)}
+	onSessionError={sessionExpired}
+/>
+
+{#if presenting && pdfUrl}
+	<Presentation {pdfUrl} startPage={pdfPage} onClose={() => (presenting = false)} />
+{/if}
 
 <LinkedFilesDialog
 	open={showLinked}
@@ -2722,6 +2916,12 @@
 		flex: 1;
 		min-height: 0;
 		position: relative;
+	}
+	.bb-count {
+		font-size: 10.5px;
+		margin-left: 2px;
+		color: var(--c-error);
+		font-variant-numeric: tabular-nums;
 	}
 	.center {
 		height: 100%;

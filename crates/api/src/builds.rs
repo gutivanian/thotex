@@ -25,7 +25,7 @@ pub const ALLOWED_ENGINES: [&str; 3] = ["xelatex", "pdflatex", "lualatex"];
 /// (`THOTEX_ARTIFACTS_DIR`, defaulting to the dev-VM path). Served only after
 /// an access check; the path prefix is re-verified here so a tampered
 /// `artifact_path` value can never escape this directory.
-fn artifacts_dir() -> String {
+pub(crate) fn artifacts_dir() -> String {
     std::env::var("THOTEX_ARTIFACTS_DIR")
         .unwrap_or_else(|_| "/home/hatch/workspace/thotex/artifacts".to_string())
 }
@@ -38,6 +38,7 @@ pub fn routes() -> Router<AppState> {
         .route("/builds/{build_id}/cancel", post(cancel_build))
         .route("/builds/{build_id}/synctex/forward", get(synctex_forward))
         .route("/builds/{build_id}/synctex/inverse", get(synctex_inverse))
+        .route("/builds/{build_id}/synctex/lines", post(synctex_lines))
 }
 
 #[derive(Deserialize)]
@@ -74,6 +75,8 @@ struct BuildStatusDto {
     clean: bool,
     /// Compiled in draft mode.
     draft: bool,
+    /// pdf, diff, html, odt, arxiv or preview.
+    kind: String,
 }
 
 type BuildRow = (
@@ -92,6 +95,7 @@ type BuildRow = (
     Option<bool>,          // cached
     bool,                  // clean
     bool,                  // draft
+    String,                // kind
 );
 
 /// Fetch a build only if the caller can access its project (any role).
@@ -104,7 +108,7 @@ async fn owned_build(
     let row: Option<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
                 b.log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url,
-                b.cached, b.clean, b.draft
+                b.cached, b.clean, b.draft, b.kind
          FROM builds b
          JOIN projects p ON p.id = b.project_id
          WHERE b.id = $1
@@ -136,6 +140,7 @@ fn to_dto(row: &BuildRow) -> BuildStatusDto {
         cached: row.12,
         clean: row.13,
         draft: row.14,
+        kind: row.15.clone(),
     }
 }
 
@@ -175,7 +180,7 @@ async fn create_build(
     let row: Option<(Uuid, String)> = sqlx::query_as(
         "WITH active AS (
              SELECT COUNT(*) AS n FROM builds
-             WHERE project_id = $1
+             WHERE project_id = $1 AND kind <> 'preview'
                AND status IN ('QUEUED', 'PREPARING', 'RUNNING')
          )
          INSERT INTO builds (project_id, engine, root_file, clean, draft)
@@ -214,23 +219,35 @@ async fn get_build(
     Ok(Json(json!({ "data": to_dto(&row) })))
 }
 
+#[derive(Deserialize)]
+struct ListQuery {
+    /// "tools": change-marked PDFs and exports instead of compiles.
+    #[serde(default)]
+    kind: Option<String>,
+}
+
 /// Build history for a project, newest first. Any member (404 otherwise).
 async fn list_builds(
     State(state): State<AppState>,
     auth: AuthUser,
     Path(project_id): Path<Uuid>,
+    Query(q): Query<ListQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_read(&state, auth.user_id, project_id).await?;
+    let tools = q.kind.as_deref() == Some("tools");
 
     let rows: Vec<BuildRow> = sqlx::query_as(
         "SELECT b.id, b.project_id, b.status, b.engine, b.root_file, b.error_code,
                 ''::text AS log, b.created_at, b.started_at, b.completed_at, b.artifact_path, b.artifact_url,
-                b.cached, b.clean, b.draft
+                b.cached, b.clean, b.draft, b.kind
          FROM builds b
          WHERE b.project_id = $1
-         ORDER BY b.created_at DESC",
+           AND CASE WHEN $2 THEN b.kind NOT IN ('pdf', 'preview') ELSE b.kind = 'pdf' END
+         ORDER BY b.created_at DESC
+         LIMIT 500",
     )
     .bind(project_id)
+    .bind(tools)
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -413,4 +430,41 @@ async fn synctex_inverse(
         ApiError::new(StatusCode::NOT_FOUND, "NO_MATCH", "no source text at that point")
     })?;
     Ok(Json(json!({ "data": { "file": pos.file, "line": pos.line } })))
+}
+
+#[derive(Deserialize)]
+struct LinesBody {
+    lines: Vec<LineRef>,
+}
+
+#[derive(Deserialize)]
+struct LineRef {
+    file: String,
+    line: u32,
+}
+
+/// Several source lines -> PDF rectangles at once (bad boxes in the PDF).
+/// Lines without a match are left out; at most 300 per request.
+async fn synctex_lines(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(build_id): Path<Uuid>,
+    Json(body): Json<LinesBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if body.lines.len() > 300 {
+        return Err(ApiError::bad_request("TOO_MANY_LINES", "at most 300 lines per request"));
+    }
+    let sync = load_synctex(&state, auth.user_id, build_id).await?;
+    let mut out = Vec::new();
+    for l in &body.lines {
+        let Ok(file) = thotex_common::validate_relative_path(&l.file) else { continue };
+        if l.line == 0 {
+            continue;
+        }
+        let boxes = sync.forward(&file, l.line);
+        if !boxes.is_empty() {
+            out.push(json!({ "file": file, "line": l.line, "boxes": boxes }));
+        }
+    }
+    Ok(Json(json!({ "data": { "lines": out } })))
 }

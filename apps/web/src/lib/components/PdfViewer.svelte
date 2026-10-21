@@ -6,9 +6,18 @@
 	Parent toolbars drive it through the exported functions and bindable state.
 	SyncTeX: `showBoxes` scrolls to and flashes PDF rectangles; a double-click
 	reports the page and position in PDF points through `onPdfDblClick`.
+	`badBoxes` stay marked (overfull / underfull boxes from the log).
 -->
 <script lang="ts" module>
+	import type { PdfBox as Box } from '$lib/types';
 	export type ZoomMode = 'fit-width' | 'fit-page' | number;
+	/** An overfull / underfull box from the log, in PDF points. */
+	export interface BadBox extends Box {
+		message: string;
+		file: string;
+		line: number;
+		overfull: boolean;
+	}
 </script>
 
 <script lang="ts">
@@ -18,6 +27,7 @@
 	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 	import Icon from './Icon.svelte';
 	import type { PdfBox } from '$lib/types';
+
 
 	pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -36,6 +46,9 @@
 		busy?: boolean;
 		/** Double-click on a page: page number and position in PDF points (top-left origin). */
 		onPdfDblClick?: (page: number, x: number, y: number) => void;
+		/** Marked until the next build. */
+		badBoxes?: BadBox[];
+		onBadBoxClick?: (b: BadBox) => void;
 	}
 
 	let {
@@ -47,8 +60,26 @@
 		scale = $bindable(1),
 		emptyMessage = 'Compile the project to see the PDF here.',
 		busy = false,
-		onPdfDblClick
+		onPdfDblClick,
+		badBoxes = [],
+		onBadBoxClick
 	}: Props = $props();
+
+	/** A page rendered to PNG at `dpi` (for saving it as an image). */
+	export async function pagePng(n: number, dpi = 200): Promise<Blob | null> {
+		if (!doc || n < 1 || n > doc.numPages) return null;
+		const p = await doc.getPage(n);
+		const vp = p.getViewport({ scale: dpi / 72 });
+		const c = document.createElement('canvas');
+		c.width = Math.floor(vp.width);
+		c.height = Math.floor(vp.height);
+		const ctx = c.getContext('2d');
+		if (!ctx) return null;
+		ctx.fillStyle = '#fff';
+		ctx.fillRect(0, 0, c.width, c.height);
+		await p.render({ canvasContext: ctx, viewport: vp }).promise;
+		return new Promise((resolve) => c.toBlob((b) => resolve(b), 'image/png'));
+	}
 
 	/** SyncTeX highlights currently shown (fade out on their own). */
 	let marks = $state<(PdfBox & { key: number })[]>([]);
@@ -313,6 +344,19 @@
 						ondblclick={(e) => onPageDblClick(e, i)}
 					>
 						<canvas use:registerCanvas={i} aria-label={`Page ${i + 1}`}></canvas>
+						{#each badBoxes.filter((b) => b.page === i + 1) as b, bi (bi)}
+							<button
+								class="bad-box"
+								class:over={b.overfull}
+								title={`${b.message} (${b.file}:${b.line})`}
+								aria-label={`${b.overfull ? 'Overfull' : 'Underfull'} box from ${b.file} line ${b.line}`}
+								style:left={`${b.x * effScale}px`}
+								style:top={`${b.y * effScale}px`}
+								style:width={`${Math.max(b.w, 4) * effScale}px`}
+								style:height={`${Math.max(b.h, 4) * effScale}px`}
+								onclick={() => onBadBoxClick?.(b)}
+							></button>
+						{/each}
 						{#each marks.filter((m) => m.page === i + 1) as m (m.key)}
 							<span
 								class="sync-mark"
@@ -387,6 +431,19 @@
 		background: color-mix(in oklch, var(--c-accent) 28%, transparent);
 		outline: 2px solid var(--c-accent);
 		animation: sync-fade 2.6s var(--ease-out) forwards;
+	}
+	.bad-box {
+		position: absolute;
+		padding: 0;
+		border: 0;
+		border-radius: 2px;
+		background: color-mix(in oklch, var(--c-warning) 14%, transparent);
+		outline: 1.5px dashed var(--c-warning);
+		cursor: pointer;
+	}
+	.bad-box.over {
+		background: color-mix(in oklch, var(--c-error) 12%, transparent);
+		outline-color: var(--c-error);
 	}
 	@keyframes sync-fade {
 		0%,

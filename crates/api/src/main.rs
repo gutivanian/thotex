@@ -28,6 +28,7 @@ mod refs;
 mod sharing;
 mod suggestions;
 mod synctex;
+mod tex;
 mod ws_proxy;
 
 use std::collections::HashMap;
@@ -120,6 +121,7 @@ async fn main() {
         .merge(dashboard::routes())
         .merge(refs::routes())
         .merge(linked::routes())
+        .merge(tex::routes())
         // Unknown API paths answer with the JSON envelope, never the SPA.
         .fallback(api_not_found);
 

@@ -373,10 +373,14 @@ async fn recover_stuck_jobs(pool: &PgPool) -> Result<u64, sqlx::Error> {
 async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     // to_jsonb: `clean` arrives with migration 007.
-    let row: Option<(Uuid, Uuid, String, String, bool, bool)> = sqlx::query_as(
+    type Row = (Uuid, Uuid, String, String, bool, bool, String, Option<String>, Option<String>);
+    let row: Option<Row> = sqlx::query_as(
         "SELECT id, project_id, engine, root_file,
                 COALESCE((to_jsonb(builds) ->> 'clean')::boolean, false),
-                COALESCE((to_jsonb(builds) ->> 'draft')::boolean, false)
+                COALESCE((to_jsonb(builds) ->> 'draft')::boolean, false),
+                COALESCE(to_jsonb(builds) ->> 'kind', 'pdf'),
+                to_jsonb(builds) -> 'options' ->> 'source',
+                to_jsonb(builds) -> 'options' ->> 'format'
          FROM builds
          WHERE status = 'QUEUED'
          ORDER BY created_at
@@ -387,12 +391,14 @@ async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
     .await?;
 
     match row {
-        Some((id, project_id, engine, root_file, clean, draft)) => {
+        Some((id, project_id, engine, root_file, clean, draft, kind, source, format)) => {
             sqlx::query("UPDATE builds SET status = 'PREPARING', started_at = now() WHERE id = $1")
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
+            // An unknown kind (newer API than worker) compiles as a PDF.
+            let kind = job::Kind::parse(&kind).unwrap_or(job::Kind::Pdf);
             Ok(Some(ClaimedJob {
                 id,
                 project_id,
@@ -400,6 +406,9 @@ async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
                 root_file,
                 clean,
                 draft,
+                kind,
+                preview_source: source,
+                svg: format.as_deref() == Some("svg"),
             }))
         }
         None => {

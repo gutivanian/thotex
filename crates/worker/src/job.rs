@@ -32,6 +32,51 @@ const LOG_TAIL_BYTES: usize = 204_800;
 /// Artifacts larger than this are rejected as invalid.
 const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024;
 
+/// Wall-clock limit for a snippet preview.
+const PREVIEW_TIMEOUT_SECS: i32 = 60;
+/// Job names of the generated documents (next to the main document).
+const DIFF_NAME: &str = "thotex-diff.tex";
+const PREVIEW_NAME: &str = "thotex-preview.tex";
+/// Limits for an export directory copied to the artifacts.
+const MAX_EXPORT_FILES: usize = 5_000;
+const MAX_EXPORT_BYTES: u64 = 200 * 1024 * 1024;
+
+/// What a build produces (`builds.kind`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// An ordinary compile.
+    Pdf,
+    /// latexdiff against older sources (`build_old_files`), compiled.
+    Diff,
+    /// Compile, then make4ht to HTML (zipped by the API on download).
+    Html,
+    /// Compile, then make4ht to OpenDocument text.
+    Odt,
+    /// Compile, then a flattened source package for arXiv.
+    Arxiv,
+    /// A generated snippet document (`options.source`), PDF or SVG.
+    Preview,
+}
+
+impl Kind {
+    pub fn parse(s: &str) -> Option<Kind> {
+        Some(match s {
+            "pdf" => Kind::Pdf,
+            "diff" => Kind::Diff,
+            "html" => Kind::Html,
+            "odt" => Kind::Odt,
+            "arxiv" => Kind::Arxiv,
+            "preview" => Kind::Preview,
+            _ => return None,
+        })
+    }
+
+    /// Compiles the main document itself (and so keeps the cache bookkeeping).
+    fn compiles_root(self) -> bool {
+        matches!(self, Kind::Pdf | Kind::Html | Kind::Odt | Kind::Arxiv)
+    }
+}
+
 pub struct ClaimedJob {
     pub id: Uuid,
     pub project_id: Uuid,
@@ -41,6 +86,91 @@ pub struct ClaimedJob {
     pub clean: bool,
     /// Draft mode: graphics drawn as boxes (faster), via graphicx's draft option.
     pub draft: bool,
+    pub kind: Kind,
+    /// Preview: the generated document.
+    pub preview_source: Option<String>,
+    /// Preview: SVG (via DVI and dvisvgm) instead of PDF.
+    pub svg: bool,
+}
+
+/// Everything a tool run inside the job needs.
+struct Run<'a> {
+    pool: &'a PgPool,
+    config: &'a WorkerConfig,
+    job: &'a ClaimedJob,
+    job_dir: PathBuf,
+    drop_privs: bool,
+    deadline: tokio::time::Instant,
+}
+
+impl Run<'_> {
+    /// TeX Live's bin directory (tools sit next to xelatex).
+    fn texbin(&self) -> PathBuf {
+        Path::new(&self.config.xelatex).parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// Absolute path of a TeX Live tool, or a message naming the package.
+    fn tool(&self, name: &str, package: &str) -> Result<String, String> {
+        let p = self.texbin().join(name);
+        if p.exists() {
+            Ok(p.to_string_lossy().into_owned())
+        } else {
+            Err(format!("{name} is not installed on the server (tlmgr install {package})"))
+        }
+    }
+
+    /// Run a tool in the sandbox (as the compiler user), with TeX Live on
+    /// PATH; stdout goes to `stdout_to` when given. Returns the outcome and
+    /// the captured output.
+    async fn tool_run(
+        &self,
+        program: &str,
+        args: Vec<OsString>,
+        cwd: &Path,
+        stdout_to: Option<&Path>,
+    ) -> Result<(Outcome, String), String> {
+        let path: OsString = format!("{}:/usr/bin:/bin", self.texbin().display()).into();
+        let mut env: Vec<(&str, OsString)> = vec![("PATH", path)];
+        let (prog, argv) = match stdout_to {
+            // The program and its arguments are positional parameters of a
+            // fixed script, never part of it.
+            Some(file) => {
+                env.push(("THOTEX_STDOUT", file.as_os_str().to_owned()));
+                let mut a: Vec<OsString> = vec!["-c".into(), "exec \"$0\" \"$@\" > \"$THOTEX_STDOUT\"".into(), program.into()];
+                a.extend(args);
+                ("/bin/sh".to_string(), a)
+            }
+            None => (program.to_string(), args),
+        };
+        let mut child = spawn_tool(self.config, &prog, &argv, cwd, &self.job_dir, self.drop_privs, &env)
+            .map_err(|e| format!("spawn {program}: {e}"))?;
+        let o = child.stdout.take();
+        let e = child.stderr.take();
+        let out_reader = tokio::spawn(async move { read_capped(o).await });
+        let err_reader = tokio::spawn(async move { read_capped(e).await });
+        let (outcome, out, err) = supervise(self.pool, self.job.id, &mut child, out_reader, err_reader, self.deadline).await?;
+        let name = Path::new(program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let status = match &outcome {
+            Outcome::Exited(s) => s.to_string(),
+            Outcome::TimedOut => "timed out".into(),
+            Outcome::CancelRequested => "cancelled".into(),
+        };
+        let log = format!(
+            "\n--- {name} ({status}) ---\n{}{}",
+            String::from_utf8_lossy(&out),
+            String::from_utf8_lossy(&err)
+        );
+        Ok((outcome, log))
+    }
+
+    /// Hand a directory created after the job dir was prepared to the
+    /// compiler user too.
+    async fn own(&self, dir: &Path) -> Result<(), String> {
+        match (self.drop_privs, self.config.priv_drop) {
+            (true, Some((uid, gid))) => prepare_unprivileged(dir, uid, gid).await,
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Where a build runs. Projects compile in a persistent per-project directory
@@ -109,17 +239,22 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     .flatten()
     .map_or(DEFAULT_TIMEOUT_SECS, |(t,)| t)
     .clamp(10, 600);
+    let timeout_secs = if job.kind == Kind::Preview { timeout_secs.min(PREVIEW_TIMEOUT_SECS) } else { timeout_secs };
 
     let ws = Workspace { root: cache_dir(config, job.project_id) };
     let job_dir = ws.root.clone();
     let src_dir = ws.src();
     let out_dir = ws.out();
+    let main_compile = job.kind.compiles_root();
     // Engine or main document changed, or a clean build was asked for: the
-    // previous outputs do not apply.
+    // previous outputs do not apply. Diff and preview builds compile their
+    // own job names in the same directory and leave the main outputs alone.
     let meta = format!("engine={}\nroot={}\ndraft={}\n", job.engine, job.root_file, job.draft);
     let meta_path = job_dir.join("cache.meta");
     let previous_meta = tokio::fs::read_to_string(&meta_path).await.ok();
-    let cache_note = if job.clean {
+    let cache_note = if !main_compile {
+        "shared with the project's compiles"
+    } else if job.clean {
         let _ = tokio::fs::remove_dir_all(&job_dir).await;
         "cleared (recompile from scratch)"
     } else if previous_meta.as_deref() != Some(meta.as_str()) {
@@ -133,9 +268,11 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
             .await
             .map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     }
-    tokio::fs::write(&meta_path, &meta)
-        .await
-        .map_err(|e| format!("write cache meta: {e}"))?;
+    if main_compile {
+        tokio::fs::write(&meta_path, &meta)
+            .await
+            .map_err(|e| format!("write cache meta: {e}"))?;
+    }
 
     // --- Snapshot: sync the project's files from the database into src/. ---
     // Binary files (images, PDFs) carry their bytes in content_bytes. Only
@@ -193,7 +330,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     }
     prune_stale(&src_dir, &wanted).await;
     if written == 0 {
-        ws.release(false).await;
+        if main_compile { ws.release(false).await; }
         return finish_failed(
             pool,
             job.id,
@@ -202,6 +339,68 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
             String::new(),
         )
         .await;
+    }
+
+    // Generated documents sit next to the main document, so relative paths
+    // resolve the same way as in an ordinary compile.
+    let beside_root = |name: &str| match Path::new(&job.root_file).parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => format!("{}/{name}", dir.display()),
+        _ => name.to_string(),
+    };
+    let compile_root = match job.kind {
+        Kind::Diff => beside_root(DIFF_NAME),
+        Kind::Preview => beside_root(PREVIEW_NAME),
+        _ => job.root_file.clone(),
+    };
+    let stem = Path::new(&compile_root)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main")
+        .to_string();
+    let old_dir = job_dir.join("old");
+    if !main_compile {
+        remove_stem_outputs(&out_dir, &stem).await;
+    }
+    match job.kind {
+        Kind::Preview => {
+            let Some(source) = job.preview_source.as_deref() else {
+                return finish_failed(pool, job.id, "INVALID_PREVIEW", "the preview has no source".into(), String::new()).await;
+            };
+            tokio::fs::write(src_dir.join(&compile_root), source)
+                .await
+                .map_err(|e| format!("write preview: {e}"))?;
+        }
+        Kind::Diff => {
+            let old: Vec<(String, Vec<u8>)> = sqlx::query_as("SELECT path, content FROM build_old_files WHERE build_id = $1")
+                .bind(job.id)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| format!("load old files: {e}"))?;
+            let _ = tokio::fs::remove_dir_all(&old_dir).await;
+            tokio::fs::create_dir_all(&old_dir).await.map_err(|e| format!("mkdir old: {e}"))?;
+            let mut has_root = false;
+            for (path, data) in &old {
+                let Ok(rel) = thotex_common::validate_relative_path(path) else { continue };
+                has_root |= rel == job.root_file;
+                let dest = old_dir.join(&rel);
+                if let Some(parent) = dest.parent() {
+                    tokio::fs::create_dir_all(parent).await.map_err(|e| format!("mkdir old: {e}"))?;
+                }
+                tokio::fs::write(&dest, data).await.map_err(|e| format!("write old {rel}: {e}"))?;
+            }
+            if !has_root {
+                let _ = tokio::fs::remove_dir_all(&old_dir).await;
+                return finish_failed(
+                    pool,
+                    job.id,
+                    "NO_OLD_VERSION",
+                    format!("{} did not exist in the version compared with", job.root_file),
+                    String::new(),
+                )
+                .await;
+            }
+        }
+        _ => {}
     }
 
     // Content hash of the exact inputs compiled (sorted path + content).
@@ -239,7 +438,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
 
     // A cancel that arrived during PREPARING is honored before spawning.
     if is_cancel_requested(pool, job.id).await? {
-        ws.release(false).await;
+        if main_compile { ws.release(false).await; }
         return finish_cancelled(
             pool,
             job.id,
@@ -253,12 +452,36 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     // while TeX reports that cross-references or labels are not settled yet.
     // The .aux file persists in the output directory between passes.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs as u64);
-    let stem = Path::new(&job.root_file)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("main")
-        .to_string();
-    for ext in ["pdf", "synctex.gz"] {
+    let run = Run { pool, config, job: &job, job_dir: job_dir.clone(), drop_privs, deadline };
+    let mut tool_log = String::new();
+
+    // latexdiff: the change-marked document, both sides flattened.
+    if job.kind == Kind::Diff {
+        let result = async {
+            let latexdiff = run.tool("latexdiff", "latexdiff")?;
+            let args: Vec<OsString> = vec![
+                "--flatten".into(),
+                "--encoding=utf8".into(),
+                "--type=UNDERLINE".into(),
+                old_dir.join(&job.root_file).into_os_string(),
+                src_dir.join(&job.root_file).into_os_string(),
+            ];
+            run.tool_run(&latexdiff, args, &src_dir, Some(&src_dir.join(&compile_root))).await
+        }
+        .await;
+        let _ = sqlx::query("DELETE FROM build_old_files WHERE build_id = $1").bind(job.id).execute(pool).await;
+        match result {
+            Ok((Outcome::Exited(st), log)) if st.success() => tool_log.push_str(&log),
+            Ok((Outcome::CancelRequested, log)) => return finish_cancelled(pool, job.id, log).await,
+            Ok((Outcome::TimedOut, log)) => return finish_terminal(pool, job.id, "TIMED_OUT", None, log).await,
+            Ok((_, log)) => return finish_failed(pool, job.id, "DIFF_FAILED", "latexdiff could not compare the versions".into(), log).await,
+            Err(e) => return finish_failed(pool, job.id, "TOOL_MISSING", e, String::new()).await,
+        }
+    }
+
+    // An SVG preview is typeset to DVI for dvisvgm.
+    let dvi = job.kind == Kind::Preview && job.svg;
+    for ext in ["pdf", "synctex.gz", "xdv", "dvi", "svg"] {
         let _ = tokio::fs::remove_file(out_dir.join(format!("{stem}.{ext}"))).await;
     }
     let reused_aux = tokio::fs::metadata(out_dir.join(format!("{stem}.aux"))).await.is_ok();
@@ -276,7 +499,8 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     let mut bib_note = "none";
     let mut bib_log = String::new();
     let (outcome, stdout, stderr) = loop {
-        let mut child = spawn_compiler(config, &engine_bin, &job, &src_dir, &out_dir, &job_dir, drop_privs)
+        let draft = job.draft && main_compile;
+        let mut child = spawn_compiler(config, &engine_bin, &job.engine, &compile_root, draft, dvi, &src_dir, &out_dir, &job_dir, drop_privs)
             .map_err(|e| format!("spawn compiler: {e}"))?;
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
@@ -287,7 +511,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
             match supervise(pool, job.id, &mut child, out_reader, err_reader, deadline).await {
                 Ok(t) => t,
                 Err(e) => {
-                    ws.release(false).await;
+                    if main_compile { ws.release(false).await; }
                     return finish_failed(pool, job.id, "WORKER_ERROR", e, String::new()).await;
                 }
             };
@@ -295,13 +519,14 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         // Bibliography (like latexmk): after the first pass wrote the .aux /
         // .bcf, run biber or bibtex once, then two more passes so citation
         // labels resolve.
-        if succeeded && pass == 1 && !bib_ran {
+        let quick = job.kind == Kind::Preview;
+        if succeeded && pass == 1 && !bib_ran && !quick {
             let tool = bibliography_tool(&out_dir, &stem).await;
             let fingerprint = match &tool {
                 Some(t) => Some(bib_fingerprint(t, &src_dir, &out_dir, &stem).await),
                 None => None,
             };
-            let stamp = job_dir.join("bib.stamp");
+            let stamp = job_dir.join(if main_compile { "bib.stamp".to_string() } else { format!("bib-{stem}.stamp") });
             let unchanged = match &fingerprint {
                 Some(fp) => {
                     tokio::fs::read_to_string(&stamp).await.is_ok_and(|old| &old == fp)
@@ -341,14 +566,14 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
                     }
                     Ok((other, bout, berr)) => break (other, bout, berr),
                     Err(e) => {
-                        ws.release(false).await;
+                        if main_compile { ws.release(false).await; }
                         return finish_failed(pool, job.id, "WORKER_ERROR", e, String::new()).await;
                     }
                 }
             }
         }
         let after_bib = bib_ran && pass == 2;
-        if succeeded && pass < MAX_PASSES && (after_bib || needs_rerun(&stdout, pass)) {
+        if succeeded && !quick && pass < MAX_PASSES && (after_bib || needs_rerun(&stdout, pass)) {
             println!("build {}: pass {pass} asks for a rerun", job.id);
             pass += 1;
             continue;
@@ -361,6 +586,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         "[thotex-worker] sandbox: {}\n[thotex-worker] cache: {cache_note}\n",
         config.sandbox_note
     );
+    log.push_str(&tool_log);
     log.push_str(&String::from_utf8_lossy(&stdout));
     log.push_str(&bib_log);
     log.push_str(&format!("\n[thotex-worker] passes: {pass}; bibliography: {bib_note}\n"));
@@ -384,7 +610,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         }
         Outcome::Exited(status) => {
             if status.success() {
-                validate_success(pool, config, &job, &out_dir, log).await
+                finish_success(&run, &src_dir, &out_dir, &stem, log).await
             } else {
                 let code =
                     missing_package(&log).map_or("COMPILATION_FAILED", |_| "MISSING_PACKAGE");
@@ -400,7 +626,306 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         }
     };
 
-    ws.release(ok && result.is_ok()).await;
+    if main_compile {
+        ws.release(ok && result.is_ok()).await;
+    } else {
+        // The generated document and its outputs are not reused.
+        remove_stem_outputs(&out_dir, &stem).await;
+        let _ = tokio::fs::remove_file(src_dir.join(&compile_root)).await;
+        let _ = tokio::fs::remove_dir_all(&old_dir).await;
+    }
+    result
+}
+
+/// Remove `<stem>.*` from the output directory.
+async fn remove_stem_outputs(out_dir: &Path, stem: &str) {
+    let Ok(mut rd) = tokio::fs::read_dir(out_dir).await else { return };
+    let prefix = format!("{stem}.");
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
+/// Copy a regular file. Symlinks are refused: a compiler run (LuaTeX can
+/// create them) must not get the worker to copy a host file into an artifact.
+async fn copy_regular(from: &Path, to: &Path) -> Result<u64, String> {
+    let meta = tokio::fs::symlink_metadata(from).await.map_err(|e| format!("{}: {e}", from.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file", from.display()));
+    }
+    tokio::fs::copy(from, to).await.map_err(|e| format!("copy {}: {e}", from.display()))
+}
+
+/// Copy a directory tree (regular files and folders only), within the export
+/// limits. `filter` decides per relative path whether a file is copied.
+async fn copy_tree(from: &Path, to: &Path, filter: &(dyn Fn(&Path) -> bool + Sync)) -> Result<(), String> {
+    let mut stack = vec![PathBuf::new()];
+    let (mut files, mut bytes) = (0usize, 0u64);
+    while let Some(rel) = stack.pop() {
+        let Ok(mut rd) = tokio::fs::read_dir(from.join(&rel)).await else { continue };
+        tokio::fs::create_dir_all(to.join(&rel)).await.map_err(|e| format!("mkdir: {e}"))?;
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let child = rel.join(entry.file_name());
+            let Ok(t) = entry.file_type().await else { continue };
+            if t.is_dir() {
+                stack.push(child);
+            } else if t.is_file() && filter(&child) {
+                files += 1;
+                bytes += copy_regular(&from.join(&child), &to.join(&child)).await?;
+                if files > MAX_EXPORT_FILES || bytes > MAX_EXPORT_BYTES {
+                    return Err("the export is too large".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a PDF output exists, starts with `%PDF` and has a sane size.
+async fn valid_pdf(pdf_path: &Path) -> bool {
+    match tokio::fs::symlink_metadata(pdf_path).await {
+        Ok(meta) if meta.file_type().is_file() && meta.len() > 0 && meta.len() <= MAX_ARTIFACT_BYTES => {
+            tokio::fs::read(pdf_path).await.is_ok_and(|b| b.starts_with(b"%PDF"))
+        }
+        _ => false,
+    }
+}
+
+/// A successful compile: store what the build kind produces and mark it
+/// SUCCEEDED (or FAILED when a later step fails).
+async fn finish_success(run: &Run<'_>, src_dir: &Path, out_dir: &Path, stem: &str, log: String) -> Result<(), String> {
+    let (pool, config, job) = (run.pool, run.config, run.job);
+    match job.kind {
+        Kind::Pdf => validate_success(pool, config, job, out_dir, log).await,
+        Kind::Preview if job.svg => {
+            let dvi_ext = if job.engine == "xelatex" { "xdv" } else { "dvi" };
+            let dvi = out_dir.join(format!("{stem}.{dvi_ext}"));
+            let svg = out_dir.join(format!("{stem}.svg"));
+            let dvisvgm = match run.tool("dvisvgm", "dvisvgm") {
+                Ok(p) => p,
+                Err(e) => return finish_failed(pool, job.id, "TOOL_MISSING", e, log).await,
+            };
+            let args: Vec<OsString> = vec![
+                "--no-fonts".into(),
+                "--exact-bbox".into(),
+                format!("--output={}", svg.display()).into(),
+                dvi.into_os_string(),
+            ];
+            let (outcome, tlog) = run.tool_run(&dvisvgm, args, out_dir, None).await?;
+            let log = tail_bytes(&format!("{log}{tlog}"), LOG_TAIL_BYTES);
+            if !matches!(outcome, Outcome::Exited(s) if s.success()) {
+                return finish_failed(pool, job.id, "SVG_FAILED", "dvisvgm could not convert the preview".into(), log).await;
+            }
+            let dest_dir = PathBuf::from(&config.artifacts_root).join(job.id.to_string());
+            tokio::fs::create_dir_all(&dest_dir).await.map_err(|e| format!("mkdir artifacts: {e}"))?;
+            let dest = dest_dir.join("output.svg");
+            if copy_regular(&svg, &dest).await.is_err() {
+                return finish_failed(pool, job.id, "SVG_FAILED", "dvisvgm produced no SVG".into(), log).await;
+            }
+            mark_succeeded(pool, job.id, &dest, None, &log).await
+        }
+        Kind::Preview | Kind::Diff => {
+            let pdf = out_dir.join(format!("{stem}.pdf"));
+            if !valid_pdf(&pdf).await {
+                return finish_failed(pool, job.id, "INVALID_ARTIFACT", format!("{} produced no valid PDF", job.engine), log).await;
+            }
+            let dest = store_pdf(config, job.id, &pdf).await?;
+            mark_succeeded(pool, job.id, &dest, None, &log).await
+        }
+        Kind::Html | Kind::Odt | Kind::Arxiv => {
+            let pdf = out_dir.join(format!("{stem}.pdf"));
+            if !valid_pdf(&pdf).await {
+                return finish_failed(pool, job.id, "INVALID_ARTIFACT", format!("{} produced no valid PDF", job.engine), log).await;
+            }
+            let export_dir = run.job_dir.join("export");
+            let _ = tokio::fs::remove_dir_all(&export_dir).await;
+            tokio::fs::create_dir_all(&export_dir).await.map_err(|e| format!("mkdir export: {e}"))?;
+            run.own(&export_dir).await?;
+            let result = match job.kind {
+                Kind::Arxiv => export_arxiv(run, src_dir, out_dir, stem, &export_dir).await,
+                _ => export_make4ht(run, src_dir, out_dir, stem, &export_dir).await,
+            };
+            let (outcome, tlog) = match result {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tokio::fs::remove_dir_all(&export_dir).await;
+                    return finish_failed(pool, job.id, "EXPORT_FAILED", e, log).await;
+                }
+            };
+            let log = tail_bytes(&format!("{log}{tlog}"), LOG_TAIL_BYTES);
+            let ok = match outcome {
+                Outcome::Exited(s) => s.success(),
+                Outcome::CancelRequested => {
+                    let _ = tokio::fs::remove_dir_all(&export_dir).await;
+                    return finish_cancelled(pool, job.id, log).await;
+                }
+                Outcome::TimedOut => {
+                    let _ = tokio::fs::remove_dir_all(&export_dir).await;
+                    return finish_terminal(pool, job.id, "TIMED_OUT", None, log).await;
+                }
+            };
+            let dest_dir = PathBuf::from(&config.artifacts_root).join(job.id.to_string());
+            let stored = if ok {
+                let _ = tokio::fs::remove_dir_all(dest_dir.join("export")).await;
+                copy_tree(&export_dir, &dest_dir.join("export"), &|_: &Path| true).await
+            } else {
+                Err("the export tool failed".to_string())
+            };
+            let _ = tokio::fs::remove_dir_all(&export_dir).await;
+            let expected = match job.kind {
+                Kind::Arxiv => dest_dir.join("export").join(&job.root_file),
+                Kind::Odt => dest_dir.join("export").join(format!("{stem}.odt")),
+                _ => dest_dir.join("export").join(format!("{stem}.html")),
+            };
+            match stored {
+                Ok(()) if tokio::fs::metadata(&expected).await.is_ok() => {
+                    let dest = store_pdf(config, job.id, &pdf).await?;
+                    mark_succeeded(pool, job.id, &dest, None, &log).await
+                }
+                Ok(()) => finish_failed(pool, job.id, "EXPORT_FAILED", "the export produced no output".into(), log).await,
+                Err(e) => finish_failed(pool, job.id, "EXPORT_FAILED", e, log).await,
+            }
+        }
+    }
+}
+
+/// Copy a validated PDF to `artifacts/<build_id>/output.pdf`.
+async fn store_pdf(config: &WorkerConfig, build_id: Uuid, pdf: &Path) -> Result<PathBuf, String> {
+    let dest_dir = PathBuf::from(&config.artifacts_root).join(build_id.to_string());
+    tokio::fs::create_dir_all(&dest_dir).await.map_err(|e| format!("mkdir artifacts: {e}"))?;
+    let dest = dest_dir.join("output.pdf");
+    copy_regular(pdf, &dest).await.map_err(|e| format!("store artifact: {e}"))?;
+    Ok(dest)
+}
+
+async fn mark_succeeded(pool: &PgPool, build_id: Uuid, artifact: &Path, url: Option<&str>, log: &str) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE builds SET status = 'SUCCEEDED', artifact_path = $1, artifact_url = $2, log = $3, completed_at = now()
+         WHERE id = $4",
+    )
+    .bind(artifact.to_string_lossy().to_string())
+    .bind(url)
+    .bind(log)
+    .bind(build_id)
+    .execute(pool)
+    .await
+    .map_err(|e| format!("mark SUCCEEDED: {e}"))?;
+    println!("build {build_id}: SUCCEEDED ({})", artifact.display());
+    Ok(())
+}
+
+/// arXiv package: the main document flattened by latexpand (bibliography
+/// inlined from the .bbl, comments removed) plus every project file the
+/// compile read (from the -recorder list), in the same folders.
+async fn export_arxiv(run: &Run<'_>, src_dir: &Path, out_dir: &Path, stem: &str, export_dir: &Path) -> Result<(Outcome, String), String> {
+    let job = run.job;
+    let latexpand = run.tool("latexpand", "latexpand")?;
+    let target = export_dir.join(&job.root_file);
+    if let Some(parent) = target.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(|e| format!("mkdir: {e}"))?;
+        run.own(export_dir).await?;
+    }
+    let mut args: Vec<OsString> = vec!["--empty-comments".into()];
+    let bbl = out_dir.join(format!("{stem}.bbl"));
+    if tokio::fs::symlink_metadata(&bbl).await.is_ok_and(|m| m.file_type().is_file()) {
+        args.push("--expand-bbl".into());
+        args.push(bbl.into_os_string());
+    }
+    args.push(job.root_file.clone().into());
+    let (outcome, mut log) = run.tool_run(&latexpand, args, src_dir, Some(&target)).await?;
+    if !matches!(outcome, Outcome::Exited(s) if s.success()) {
+        return Ok((outcome, log));
+    }
+    // arXiv typesets with pdfLaTeX and looks for \pdfoutput=1 at the top.
+    if job.engine == "pdflatex" {
+        if let Ok(text) = tokio::fs::read_to_string(&target).await {
+            if !text.contains("\\pdfoutput") {
+                let _ = tokio::fs::write(&target, format!("\\pdfoutput=1\n{text}")).await;
+            }
+        }
+    } else {
+        log.push_str(&format!(
+            "\n[thotex-worker] note: arXiv compiles with pdfLaTeX; this project uses {}.\n",
+            job.engine
+        ));
+    }
+    // Every project file the compile read, except the flattened sources.
+    let fls = tokio::fs::read_to_string(out_dir.join(format!("{stem}.fls"))).await.unwrap_or_default();
+    let mut copied = 0usize;
+    let mut seen = std::collections::HashSet::new();
+    for line in fls.lines() {
+        let Some(p) = line.strip_prefix("INPUT ") else { continue };
+        let abs = if Path::new(p).is_absolute() { PathBuf::from(p) } else { src_dir.join(p) };
+        let Ok(rel) = abs.strip_prefix(src_dir) else { continue };
+        let Ok(rel) = thotex_common::validate_relative_path(&rel.to_string_lossy()) else { continue };
+        let ext = Path::new(&rel).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if rel == job.root_file || matches!(ext.as_str(), "tex" | "bib" | "aux" | "bbl") || !seen.insert(rel.clone()) {
+            continue;
+        }
+        let dest = export_dir.join(&rel);
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| format!("mkdir: {e}"))?;
+        }
+        if copy_regular(&src_dir.join(&rel), &dest).await.is_ok() {
+            copied += 1;
+        }
+        if copied > MAX_EXPORT_FILES {
+            return Err("the export is too large".into());
+        }
+    }
+    log.push_str(&format!("\n[thotex-worker] arXiv package: {} flattened, {copied} other file(s)\n", job.root_file));
+    Ok((outcome, log))
+}
+
+/// HTML or ODT through make4ht, in a copy of the sources (make4ht writes its
+/// intermediate files next to the document) with the compile's .bbl.
+async fn export_make4ht(run: &Run<'_>, src_dir: &Path, out_dir: &Path, stem: &str, export_dir: &Path) -> Result<(Outcome, String), String> {
+    let job = run.job;
+    let make4ht = run.tool("make4ht", "make4ht tex4ht luaxml")?;
+    let work = run.job_dir.join("export-src");
+    let _ = tokio::fs::remove_dir_all(&work).await;
+    copy_tree(src_dir, &work, &|_: &Path| true).await?;
+    let bbl = out_dir.join(format!("{stem}.bbl"));
+    let _ = copy_regular(&bbl, &work.join(format!("{stem}.bbl"))).await;
+    run.own(&work).await?;
+    let mut args: Vec<OsString> = vec!["-u".into()];
+    match job.engine.as_str() {
+        "xelatex" => args.push("-x".into()),
+        "lualatex" => args.push("-l".into()),
+        _ => {}
+    }
+    let odt = job.kind == Kind::Odt;
+    if odt {
+        args.push("-f".into());
+        args.push("odt".into());
+    } else {
+        args.push("-d".into());
+        args.push(export_dir.as_os_str().to_owned());
+    }
+    args.push(job.root_file.clone().into());
+    if !odt {
+        // Math stays LaTeX and is drawn by MathJax in the browser.
+        args.push("mathjax".into());
+    }
+    let result = run.tool_run(&make4ht, args, &work, None).await;
+    if let Ok((Outcome::Exited(s), _)) = &result {
+        if s.success() {
+            if odt {
+                let _ = copy_regular(&work.join(format!("{stem}.odt")), &export_dir.join(format!("{stem}.odt"))).await;
+            } else {
+                // Images the pages reference by their project paths.
+                let images = |p: &Path| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp"))
+                };
+                let _ = copy_tree(src_dir, export_dir, &images).await;
+            }
+        }
+    }
+    let _ = tokio::fs::remove_dir_all(&work).await;
     result
 }
 
@@ -447,22 +972,7 @@ async fn validate_success(
         .unwrap_or("main");
     let pdf_path = out_dir.join(format!("{stem}.pdf"));
 
-    let valid = match tokio::fs::metadata(&pdf_path).await {
-        Ok(meta) => {
-            let size = meta.len();
-            if size == 0 || size > MAX_ARTIFACT_BYTES {
-                false
-            } else {
-                match tokio::fs::read(&pdf_path).await {
-                    Ok(bytes) => bytes.starts_with(b"%PDF"),
-                    Err(_) => false,
-                }
-            }
-        }
-        Err(_) => false,
-    };
-
-    if !valid {
+    if !valid_pdf(&pdf_path).await {
         return finish_failed(
             pool,
             job.id,
@@ -473,19 +983,13 @@ async fn validate_success(
         .await;
     }
 
+    let dest = store_pdf(config, job.id, &pdf_path).await?;
     let dest_dir = PathBuf::from(&config.artifacts_root).join(job.id.to_string());
-    tokio::fs::create_dir_all(&dest_dir)
-        .await
-        .map_err(|e| format!("mkdir artifacts: {e}"))?;
-    let dest = dest_dir.join("output.pdf");
-    tokio::fs::copy(&pdf_path, &dest)
-        .await
-        .map_err(|e| format!("store artifact: {e}"))?;
     // SyncTeX data plus the source directory its paths are relative to.
     let synctex = out_dir.join(format!("{stem}.synctex.gz"));
-    if tokio::fs::metadata(&synctex).await.is_ok() {
+    if tokio::fs::symlink_metadata(&synctex).await.is_ok() {
         let src_dir = out_dir.with_file_name("src");
-        let stored = tokio::fs::copy(&synctex, dest_dir.join("output.synctex.gz")).await.is_ok()
+        let stored = copy_regular(&synctex, &dest_dir.join("output.synctex.gz")).await.is_ok()
             && tokio::fs::write(dest_dir.join("synctex.base"), src_dir.to_string_lossy().as_bytes())
                 .await
                 .is_ok();
@@ -516,27 +1020,19 @@ async fn validate_success(
         None => None,
     };
 
-    sqlx::query(
-        "UPDATE builds SET status = 'SUCCEEDED', artifact_path = $1, artifact_url = $2, log = $3, completed_at = now()
-         WHERE id = $4",
-    )
-    .bind(dest.to_string_lossy().to_string())
-    .bind(&artifact_url)
-    .bind(&log)
-    .bind(job.id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("mark SUCCEEDED: {e}"))?;
-    println!("build {}: SUCCEEDED ({})", job.id, dest.display());
-    Ok(())
+    mark_succeeded(pool, job.id, &dest, artifact_url.as_deref(), &log).await
 }
 
 /// Build the compiler command. With `drop_privs`, the binary is executed via
 /// setpriv as the unprivileged user; either way argv is explicit (no shell).
+#[allow(clippy::too_many_arguments)]
 fn spawn_compiler(
     config: &WorkerConfig,
     engine_bin: &str,
-    job: &ClaimedJob,
+    engine: &str,
+    root_file: &str,
+    draft: bool,
+    dvi: bool,
     src_dir: &Path,
     out_dir: &Path,
     job_dir: &Path,
@@ -547,12 +1043,17 @@ fn spawn_compiler(
         "-halt-on-error".into(),
         // PDF <-> source positions for the editor's SyncTeX jumps.
         "-synctex=1".into(),
+        // The list of files read (the arXiv export packages them).
+        "-recorder".into(),
         format!("-output-directory={}", out_dir.display()).into(),
     ];
-    if job.draft {
+    if dvi {
+        args.push(if engine == "xelatex" { "-no-pdf" } else { "-output-format=dvi" }.into());
+    }
+    if draft {
         // Same output name as a normal build; graphicx draws boxes instead
         // of loading images.
-        let stem = Path::new(&job.root_file)
+        let stem = Path::new(root_file)
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("main");
@@ -560,12 +1061,12 @@ fn spawn_compiler(
         args.push(
             format!(
                 "\\PassOptionsToPackage{{draft}}{{graphicx}}\\PassOptionsToPackage{{draft}}{{graphics}}\\input{{{}}}",
-                job.root_file
+                root_file
             )
             .into(),
         );
     } else {
-        args.push(job.root_file.clone().into());
+        args.push(root_file.into());
     }
     spawn_tool(
         config,

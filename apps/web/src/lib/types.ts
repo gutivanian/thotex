@@ -133,6 +133,8 @@ export interface BuildRecord {
 	clean?: boolean;
 	/** Compiled in draft mode (images as boxes). */
 	draft?: boolean;
+	/** pdf, diff, html, odt, arxiv or preview. */
+	kind?: string;
 }
 
 /** A rectangle in a PDF page, in PDF points from the top-left corner. */

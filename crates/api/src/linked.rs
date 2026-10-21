@@ -168,7 +168,7 @@ async fn load(state: &AppState, user: Uuid, src: &Source) -> Result<Vec<u8>, Api
             let pid = src.project.ok_or_else(|| ApiError::bad_request("INVALID_SOURCE", "source project missing"))?;
             require_read(state, user, pid).await.map_err(|_| ApiError::not_found("source project"))?;
             let row: Option<(Option<String>,)> = sqlx::query_as(
-                "SELECT artifact_path FROM builds WHERE project_id = $1 AND status = 'SUCCEEDED'
+                "SELECT artifact_path FROM builds WHERE project_id = $1 AND status = 'SUCCEEDED' AND kind = 'pdf'
                    AND artifact_path IS NOT NULL ORDER BY created_at DESC LIMIT 1",
             )
             .bind(pid)

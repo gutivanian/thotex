@@ -43,6 +43,7 @@
 	import { visualMode } from '$lib/latex/visual';
 	import { refCompletion, EMPTY_INDEX, type RefIndex } from '$lib/latex/refs';
 	import { richPaste } from '$lib/latex/paste';
+	import { chktexLinter, packageCompletion, packageHover } from '$lib/latex/texlint';
 
 	interface Props {
 		/** Document text. The editor adopts external changes (e.g. file switch). */
@@ -73,6 +74,10 @@
 		visual?: boolean;
 		/** Labels and bibliography keys for \\cite / \\ref completion. */
 		refIndex?: () => RefIndex;
+		/** Project of the file (server-side checks). */
+		projectId?: string;
+		/** ChkTeX warnings (when the server has chktex). */
+		chktex?: boolean;
 	}
 
 	let {
@@ -89,7 +94,9 @@
 		onHighlightClick,
 		spellLanguage = 'off',
 		visual = false,
-		refIndex = () => EMPTY_INDEX
+		refIndex = () => EMPTY_INDEX,
+		projectId = '',
+		chktex = false
 	}: Props = $props();
 
 	let host = $state<HTMLDivElement | null>(null);
@@ -104,6 +111,13 @@
 	const markConf = new Compartment();
 	const spellConf = new Compartment();
 	const visualConf = new Compartment();
+	const texConf = new Compartment();
+
+	/** ChkTeX, package completion and package hover cards. */
+	function texExt(name: string, check: boolean): Extension {
+		if (!/\.(tex|sty|cls|ltx)$/i.test(name) || !projectId) return [];
+		return [packageCompletion(), packageHover(), check && /\.tex$/i.test(name) ? chktexLinter(() => projectId) : []];
+	}
 
 	function roExt(ro: boolean): Extension {
 		return [EditorState.readOnly.of(ro), EditorView.editable.of(!ro)];
@@ -202,7 +216,17 @@
 			borderBottom: '2px solid var(--c-accent)',
 			cursor: 'pointer'
 		},
-		'.cm-review-active': { backgroundColor: 'color-mix(in oklch, var(--c-accent) 35%, transparent)' }
+		'.cm-review-active': { backgroundColor: 'color-mix(in oklch, var(--c-accent) 35%, transparent)' },
+		'.cm-lintRange-info': { backgroundImage: 'none', textDecoration: 'underline dotted var(--c-info)' },
+		'.cm-diagnostic-info': { borderLeftColor: 'var(--c-info)' },
+		'.cm-pkg-card': { padding: '8px 10px', maxWidth: '360px', fontFamily: 'var(--font-sans)', fontSize: '12.5px', display: 'grid', gap: '4px' },
+		'.cm-pkg-head': { display: 'flex', gap: '8px', alignItems: 'baseline' },
+		'.cm-pkg-ok': { color: 'var(--c-success)', fontSize: '11.5px' },
+		'.cm-pkg-missing': { color: 'var(--c-error)', fontSize: '11.5px' },
+		'.cm-pkg-version': { color: 'var(--c-muted)', fontSize: '11.5px' },
+		'.cm-pkg-desc': { color: 'var(--c-secondary-text)' },
+		'.cm-pkg-links': { display: 'flex', gap: '12px' },
+		'.cm-pkg-links a': { color: 'var(--c-primary-text)' }
 	});
 
 	function isTexLike(name: string): boolean {
@@ -259,6 +283,7 @@
 				spellConf.of(/\.tex$/i.test(fileName) ? spellCheck(spellLanguage) : []),
 				visualConf.of(/\.tex$/i.test(fileName) ? visualMode(visual) : []),
 				/\.tex$/i.test(fileName) ? [refCompletion(() => refIndex()), richPaste()] : [],
+				texConf.of(texExt(fileName, chktex)),
 				EditorView.domEventHandlers({
 					click: (e) => {
 						const el = (e.target as HTMLElement | null)?.closest?.('[data-thread]');
@@ -337,11 +362,13 @@
 		const lang = spellLanguage;
 		const vis = visual;
 		const name = fileName;
+		const check = chktex;
 		if (!view) return;
 		view.dispatch({
 			effects: [
 				spellConf.reconfigure(/\.tex$/i.test(name) ? spellCheck(lang) : []),
-				visualConf.reconfigure(/\.tex$/i.test(name) ? visualMode(vis) : [])
+				visualConf.reconfigure(/\.tex$/i.test(name) ? visualMode(vis) : []),
+				texConf.reconfigure(texExt(name, check))
 			]
 		});
 	});

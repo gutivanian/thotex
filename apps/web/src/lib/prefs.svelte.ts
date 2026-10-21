@@ -25,6 +25,12 @@ export interface Prefs {
 	visualMode: boolean;
 	/** Draft compiles: images drawn as boxes (faster). */
 	draftMode: boolean;
+	/** ChkTeX style check in the editor (server-side). */
+	chktex: boolean;
+	/** Overfull / underfull boxes marked in the PDF. */
+	badBoxes: boolean;
+	/** Typeset the equation, TikZ picture or table at the cursor. */
+	livePreview: boolean;
 }
 
 const KEY = 'thotex_prefs';
@@ -43,7 +49,10 @@ const DEFAULTS: Prefs = {
 	pdfInvert: false,
 	spellLanguage: 'en_US',
 	visualMode: false,
-	draftMode: false
+	draftMode: false,
+	chktex: true,
+	badBoxes: false,
+	livePreview: false
 };
 
 function load(): Prefs {
