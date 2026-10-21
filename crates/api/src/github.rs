@@ -881,8 +881,8 @@ async fn pull(
         };
         // A folder in the way (or a file where a folder is needed) cannot
         // be written; report it instead of failing the pull.
-        let blocked: Option<(i64,)> = sqlx::query_as(
-            "SELECT 1 FROM files WHERE project_id = $1
+        let blocked: Option<(i32,)> = sqlx::query_as(
+            "SELECT 1::int4 FROM files WHERE project_id = $1
                AND (starts_with(path, $2 || '/') OR starts_with($2, path || '/')) LIMIT 1",
         )
         .bind(project_id)

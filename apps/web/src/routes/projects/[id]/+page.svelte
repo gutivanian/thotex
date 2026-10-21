@@ -38,6 +38,7 @@
 		synctexForward,
 		synctexInverse,
 		downloadProjectZip,
+		listSuggestions,
 		logout as apiLogout
 	} from '$lib/api';
 	import {
@@ -88,6 +89,7 @@
 		docNameFor,
 		type CollabSession
 	} from '$lib/collab/collab';
+	import { SuggestionStore, suggestionExtension, type Suggestion } from '$lib/collab/suggestions';
 
 	const projectId = $derived($page.params.id ?? '');
 	const email = getEmail();
@@ -145,6 +147,48 @@
 	let collabError = $state<string | null>(null);
 	let collabOn = $state(false);
 
+	// ---- tracked changes (suggestions; live documents only) ----
+	let suggestStore: SuggestionStore | undefined;
+	let stopSuggestWatch: (() => void) | undefined;
+	let changes = $state<Suggestion[]>([]);
+	let activeChangeId = $state<string | null>(null);
+	let suggesting = $state(false);
+	const suggestKey = $derived(`thotex_suggest_${projectId}`);
+
+	/** Switch between editing and suggesting; suggesting needs the live document. */
+	async function toggleSuggesting() {
+		if (!canWrite) return;
+		suggesting = !suggesting;
+		try {
+			localStorage.setItem(suggestKey, suggesting ? '1' : '0');
+		} catch {
+			/* ignore */
+		}
+		if (suggesting && !collabOn && activePath && !activeIsBinary) {
+			if (!(await saveFile(activePath))) return;
+			enableCollab();
+		}
+		toast(suggesting ? 'Suggesting: your edits are tracked for review.' : 'Editing: your edits change the text directly.');
+	}
+
+	function acceptChanges(ids: string[]) {
+		if (!canWrite || !suggestStore) return;
+		suggestStore.accept(ids);
+	}
+
+	function rejectChanges(ids: string[]) {
+		if (!canWrite || !suggestStore) return;
+		suggestStore.reject(ids);
+	}
+
+	function focusChange(id: string) {
+		activeChangeId = id;
+		const c = changes.find((x) => x.id === id);
+		if (c && editorView && c.to <= editorView.state.doc.length) {
+			editorView.dispatch({ selection: { anchor: c.from, head: c.to }, scrollIntoView: true });
+		}
+	}
+
 	function enableCollab() {
 		if (!activePath) return;
 		const token = getToken();
@@ -187,7 +231,24 @@
 			}
 		});
 		collabSession = session;
-		collabExtensions = [createCollabBinding(session)];
+		const store = new SuggestionStore(session.ydoc, session.ytext);
+		suggestStore = store;
+		stopSuggestWatch?.();
+		stopSuggestWatch = store.subscribe(() => {
+			if (suggestStore === store) changes = store.list();
+		});
+		collabExtensions = [
+			createCollabBinding(session),
+			suggestionExtension(store, {
+				enabled: () => suggesting && canWrite,
+				author: () => ({ id: me?.user_id ?? null, name: me?.display_name || me?.email || email || 'Someone' }),
+				color: (id) => userColor(id ?? ''),
+				onSelect: (id) => {
+					activeChangeId = id;
+					openSide('review');
+				}
+			})
+		];
 		collabOn = true;
 		// Start the remounted editor empty; the server seeds the shared Y.Text
 		// from the files table (never pre-fill: it would duplicate the seed).
@@ -224,6 +285,10 @@
 	}
 
 	function teardownCollab() {
+		stopSuggestWatch?.();
+		stopSuggestWatch = undefined;
+		suggestStore = undefined;
+		changes = [];
 		collabSession?.destroy();
 		collabSession = undefined;
 		collabExtensions = [];
@@ -441,10 +506,17 @@
 			else if (texFiles.includes('main.tex')) rootFile = 'main.tex';
 			else if (texFiles.length > 0) rootFile = texFiles[0];
 			shared = membersResult;
+			try {
+				suggesting = canWrite && localStorage.getItem(suggestKey) === '1';
+			} catch {
+				suggesting = false;
+			}
+			// Pending suggestions show (and are reviewed) in the live document.
+			const pending = await listSuggestions(projectId).catch(() => []);
 			const toOpen = texFiles.includes(rootFile) ? rootFile : (texFiles[0] ?? files[0]?.path);
 			if (toOpen) await openFile(toOpen);
 			// Shared projects edit in real time, like Overleaf.
-			if (shared && activePath && !binaryPaths.has(activePath)) enableCollab();
+			if ((shared || suggesting || pending.length > 0) && activePath && !binaryPaths.has(activePath)) enableCollab();
 			// Show the most recent successful PDF straight away, like reopening Overleaf.
 			const lastOk = history.find((h) => h.status === 'SUCCEEDED' && h.artifact_available !== false);
 			if (lastOk) void loadArtifact(lastOk.build_id, lastOk.root_file.replace(/\.tex$/i, '.pdf'), true);
@@ -1626,9 +1698,9 @@
 			<nav class="rail" aria-label="Panels">
 				<button class="rail-btn" class:active={showSide && sideTab === 'files'} aria-pressed={showSide && sideTab === 'files'} title="File tree" aria-label="File tree" onclick={() => openSide('files')}><Icon name="files" size={18} /></button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'search'} aria-pressed={showSide && sideTab === 'search'} title="Project search (Ctrl+Shift+F)" aria-label="Project search" onclick={() => openSide('search')}><Icon name="search" size={18} /></button>
-				<button class="rail-btn" class:active={showSide && sideTab === 'review'} aria-pressed={showSide && sideTab === 'review'} title="Review (comments)" aria-label="Review" onclick={() => openSide('review')}>
+				<button class="rail-btn" class:active={showSide && sideTab === 'review'} aria-pressed={showSide && sideTab === 'review'} title="Review (comments and tracked changes)" aria-label="Review" onclick={() => openSide('review')}>
 					<Icon name="quote" size={18} />
-					{#if openThreadCount > 0}<span class="rail-badge">{openThreadCount}</span>{/if}
+					{#if openThreadCount + changes.length > 0}<span class="rail-badge">{openThreadCount + changes.length}</span>{/if}
 				</button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'chat'} aria-pressed={showSide && sideTab === 'chat'} title="Chat" aria-label="Chat" onclick={() => openSide('chat')}>
 					<Icon name="message" size={18} />
@@ -1704,6 +1776,12 @@
 							onDelete={(id) => void removeComment(id)}
 							onFocusThread={focusThread}
 							onClose={() => (sideTab = 'files')}
+							{changes}
+							{activeChangeId}
+							color={(id) => userColor(id ?? '')}
+							onAccept={acceptChanges}
+							onReject={rejectChanges}
+							onFocusChange={focusChange}
 						/>
 					{:else if sideTab === 'chat'}
 						<ChatPanel messages={chat} myUserId={me?.user_id ?? null} loading={chatLoading} onSend={sendChat} onClose={() => (sideTab = 'files')} />
@@ -1757,6 +1835,8 @@
 							{heading}
 							disabled={!activePath || contentLoading || !canWrite}
 							onComment={canWrite ? startComment : undefined}
+							{suggesting}
+							onToggleSuggesting={canWrite ? () => void toggleSuggesting() : undefined}
 						/>
 					{/if}
 					{#if !canWrite}

@@ -5,7 +5,8 @@
 // Document naming: "<projectId>:<path>"  (e.g. "a1b2c3…:main.tex").
 // Canonical Yjs structure: a single shared Y.Text named "content".
 // onStoreDocument upserts files(project_id, path, content) — the snapshot
-// contract the compiler worker reads.
+// contract the compiler worker reads — and the file's tracked changes
+// (Y.Map "suggestions", see suggestions.ts) in the same transaction.
 
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -13,6 +14,7 @@ import { homedir } from 'node:os';
 import { Server, type Document } from '@hocuspocus/server';
 import { Pool } from 'pg';
 import { merge3, spanEdit } from './merge.js';
+import { loadSuggestions, storeSuggestions } from './suggestions.js';
 
 const HOST = process.env.COLLAB_HOST ?? '127.0.0.1';
 const PORT = Number(process.env.COLLAB_PORT ?? 1234);
@@ -190,8 +192,8 @@ async function storeDocument(documentName: string, document: Document, userId: s
   try {
     await client.query('begin');
     if (userId) await client.query(`select set_config('thotex.user_id', $1, true)`, [userId]);
-    const r = await client.query<{ content: string; u: string }>(
-      'select content, updated_at::text as u from files where project_id = $1 and path = $2 for update',
+    const r = await client.query<{ id: string; content: string; u: string }>(
+      'select id, content, updated_at::text as u from files where project_id = $1 and path = $2 for update',
       [projectId, path],
     );
     if (r.rowCount === 0) {
@@ -213,6 +215,7 @@ async function storeDocument(documentName: string, document: Document, userId: s
       throw new Error(`document too large (${content.length} chars, max ${MAX_CONTENT_CHARS})`);
     }
     if (content === r.rows[0].content) {
+      await persistSuggestions(client, document, projectId, r.rows[0].id, content);
       await client.query('commit');
       bases.set(documentName, { content, updatedAt: r.rows[0].u });
       return;
@@ -222,6 +225,7 @@ async function storeDocument(documentName: string, document: Document, userId: s
        where project_id = $1 and path = $2 returning updated_at::text as u`,
       [projectId, path, content],
     );
+    await persistSuggestions(client, document, projectId, r.rows[0].id, content);
     await client.query('commit');
     bases.set(documentName, { content, updatedAt: w.rows[0].u });
   } catch (e) {
@@ -229,6 +233,28 @@ async function storeDocument(documentName: string, document: Document, userId: s
     throw e;
   } finally {
     client.release();
+  }
+}
+
+/**
+ * Write the live suggestions inside the caller's transaction. A failure
+ * (e.g. the table is missing before migration 007) never blocks saving the
+ * text: it is rolled back to a savepoint and logged.
+ */
+async function persistSuggestions(
+  client: import('pg').PoolClient,
+  document: Document,
+  projectId: string,
+  fileId: string,
+  content: string,
+): Promise<void> {
+  await client.query('savepoint suggestions');
+  try {
+    await storeSuggestions(client, document, projectId, fileId, content);
+    await client.query('release savepoint suggestions');
+  } catch (e) {
+    await client.query('rollback to savepoint suggestions').catch(() => {});
+    console.error('[store] suggestions not saved:', e instanceof Error ? e.message : e);
   }
 }
 
@@ -301,6 +327,15 @@ const server = new Server({
       console.log(`[seed] ${documentName} <- files (${row.content.length} chars)`);
     }
     if (row) bases.set(documentName, { content: ytext.toString(), updatedAt: row.updatedAt });
+    const client = await pool.connect();
+    try {
+      const n = await loadSuggestions(client, document, ctx.projectId, ctx.path);
+      if (n > 0) console.log(`[seed] ${documentName} <- ${n} suggestion(s)`);
+    } catch (e) {
+      console.error(`[seed] ${documentName}: suggestions not loaded:`, e instanceof Error ? e.message : e);
+    } finally {
+      client.release();
+    }
   },
 
   async beforeHandleMessage({ context, documentName, connection }) {

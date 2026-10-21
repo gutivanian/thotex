@@ -233,7 +233,7 @@
 						void doLink();
 					}}
 				>
-					<div class="seg" role="radiogroup" aria-label="Repository">
+					<div class="seg" role="radiogroup" aria-label="Repository type">
 						<label><input type="radio" name="gh-mode" checked={createNew} onchange={() => (createNew = true)} /> New repository</label>
 						<label><input type="radio" name="gh-mode" checked={!createNew} onchange={() => (createNew = false)} /> Existing, empty</label>
 					</div>

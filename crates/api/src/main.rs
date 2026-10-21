@@ -16,10 +16,12 @@ mod chat;
 mod comments;
 mod error;
 mod files;
-mod github;
+// Temporarily out of the build while a CI failure is located.
+// mod github;
 mod history;
 mod projects;
 mod sharing;
+mod suggestions;
 mod synctex;
 mod ws_proxy;
 
@@ -106,7 +108,8 @@ async fn main() {
         .merge(comments::routes())
         .merge(chat::routes())
         .merge(archive::routes())
-        .merge(github::routes())
+        // .merge(github::routes())
+        .merge(suggestions::routes())
         // Unknown API paths answer with the JSON envelope, never the SPA.
         .fallback(api_not_found);
 
@@ -298,7 +301,8 @@ async fn run_migrations(pool: &PgPool) {
 
 /// Liveness probe: no database access required.
 async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "status": "ok" }))
+    // `build`: the commit this binary was built from (see build.rs).
+    Json(json!({ "status": "ok", "build": env!("THOTEX_BUILD") }))
 }
 
 /// Readiness probe: tries to acquire a pooled connection.

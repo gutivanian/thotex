@@ -1,4 +1,7 @@
-<!-- ReviewPanel — comment threads on the open file: add, reply, resolve, delete. -->
+<!--
+	ReviewPanel — tracked changes and comment threads on the open file:
+	accept/reject suggestions; add, reply, resolve, delete comments.
+-->
 <script lang="ts" module>
 	import type { Comment } from '$lib/types';
 
@@ -12,6 +15,7 @@
 
 <script lang="ts">
 	import Icon from './Icon.svelte';
+	import type { Suggestion } from '$lib/collab/suggestions';
 
 	interface Props {
 		threads: Thread[];
@@ -30,6 +34,13 @@
 		onDelete: (commentId: string) => void;
 		onFocusThread: (threadId: string) => void;
 		onClose: () => void;
+		/** Tracked changes in the open file (live documents only). */
+		changes?: Suggestion[];
+		activeChangeId?: string | null;
+		color?: (authorId: string | null) => string;
+		onAccept?: (ids: string[]) => void;
+		onReject?: (ids: string[]) => void;
+		onFocusChange?: (id: string) => void;
 	}
 
 	let {
@@ -47,8 +58,19 @@
 		onResolve,
 		onDelete,
 		onFocusThread,
-		onClose
+		onClose,
+		changes = [],
+		activeChangeId = null,
+		color = () => 'var(--c-accent)',
+		onAccept,
+		onReject,
+		onFocusChange
 	}: Props = $props();
+
+	function snippet(text: string): string {
+		const t = text.replace(/\s+/g, ' ').trim();
+		return t.length > 140 ? `${t.slice(0, 140)}…` : t || '(whitespace)';
+	}
 
 	let filter = $state<'open' | 'resolved'>('open');
 	let draftBody = $state('');
@@ -121,6 +143,37 @@
 	</div>
 
 	<div class="list">
+		{#if changes.length > 0}
+			<section class="changes" aria-label="Tracked changes">
+				<div class="ch-head">
+					<span class="ch-title">Changes <span class="n">{changes.length}</span></span>
+					{#if canWrite && onAccept && onReject}
+						<button class="btn ghost tiny-btn" onclick={() => onAccept(changes.map((c) => c.id))}>Accept all</button>
+						<button class="btn ghost tiny-btn" onclick={() => onReject(changes.map((c) => c.id))}>Reject all</button>
+					{/if}
+				</div>
+				{#each changes as c (c.id)}
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+					<div class="change" class:active={c.id === activeChangeId} style={`--sg: ${color(c.author_id)}`} onclick={() => onFocusChange?.(c.id)}>
+						<div class="c-head">
+							<span class="avatar sg" aria-hidden="true">{(c.author_name || '?').slice(0, 1).toUpperCase()}</span>
+							<span class="c-who">{c.author_name || 'Someone'}</span>
+							<span class="c-when">{when(c.created_at)}</span>
+						</div>
+						<p class="ch-body">
+							<span class="kind">{c.kind === 'insert' ? 'Added' : 'Deleted'}</span>
+							<span class={c.kind === 'insert' ? 'ins' : 'del'}>{snippet(c.text)}</span>
+						</p>
+						{#if canWrite && onAccept && onReject}
+							<div class="row ch-actions">
+								<button class="btn ghost" aria-label={`Reject ${c.kind === 'insert' ? 'addition' : 'deletion'}`} onclick={(e) => { e.stopPropagation(); onReject([c.id]); }}><Icon name="x" size={13} /> Reject</button>
+								<button class="btn primary" aria-label={`Accept ${c.kind === 'insert' ? 'addition' : 'deletion'}`} onclick={(e) => { e.stopPropagation(); onAccept([c.id]); }}><Icon name="check" size={13} /> Accept</button>
+							</div>
+						{/if}
+					</div>
+				{/each}
+			</section>
+		{/if}
 		{#if draft}
 			<div class="thread new">
 				<blockquote>{draft.quote}</blockquote>
@@ -217,6 +270,67 @@
 </div>
 
 <style>
+	.changes {
+		display: grid;
+		gap: 8px;
+		padding-bottom: 10px;
+		margin-bottom: 4px;
+		border-bottom: 1px solid var(--c-border);
+	}
+	.ch-head {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.ch-title {
+		flex: 1;
+		font-weight: 600;
+		font-size: 13px;
+	}
+	.tiny-btn {
+		height: 26px;
+		padding: 0 8px;
+		font-size: 12px;
+	}
+	.change {
+		border: 1px solid var(--c-border);
+		border-left: 3px solid var(--sg);
+		border-radius: 8px;
+		padding: 8px 10px;
+		background: var(--c-panel);
+		cursor: pointer;
+	}
+	.change.active {
+		border-color: var(--sg);
+		box-shadow: 0 0 0 1px var(--sg);
+	}
+	.avatar.sg {
+		background: color-mix(in oklch, var(--sg) 22%, transparent);
+		color: var(--c-fg);
+	}
+	.ch-body {
+		margin: 6px 0 0;
+		font-size: 13px;
+		overflow-wrap: anywhere;
+	}
+	.kind {
+		color: var(--c-muted);
+		margin-right: 6px;
+	}
+	.ins {
+		font-family: var(--font-mono);
+		background: color-mix(in oklch, var(--sg) 16%, transparent);
+		border-bottom: 2px solid var(--sg);
+	}
+	.del {
+		font-family: var(--font-mono);
+		text-decoration: line-through;
+		color: var(--sg);
+	}
+	.ch-actions {
+		margin-top: 8px;
+		justify-content: flex-end;
+	}
 	.panel {
 		display: flex;
 		flex-direction: column;

@@ -633,3 +633,25 @@ export async function githubImport(body: {
 }): Promise<ImportResult & { repo: string; branch: string }> {
 	return request('/api/v1/projects/import/github', { method: 'POST', body, headers: ghHeaders() });
 }
+
+// ---- Tracked changes ----
+
+export interface StoredSuggestion {
+	id: string;
+	path: string;
+	kind: 'insert' | 'delete';
+	text: string;
+	pos_from: number;
+	pos_to: number;
+	author_id: string | null;
+	author_name: string | null;
+	created_at: string;
+}
+
+/** Suggestions as last saved by the collaboration service. */
+export async function listSuggestions(projectId: string): Promise<StoredSuggestion[]> {
+	const r = await request<{ suggestions: StoredSuggestion[] }>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/suggestions`
+	);
+	return r.suggestions ?? [];
+}

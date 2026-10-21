@@ -14,9 +14,13 @@
 		disabled?: boolean;
 		/** Start a review comment on the selection (hidden when absent). */
 		onComment?: () => void;
+		/** Edits are recorded as suggestions (track changes). */
+		suggesting?: boolean;
+		/** Switch between editing and suggesting (hidden when absent). */
+		onToggleSuggesting?: () => void;
 	}
 
-	let { view, heading, disabled = false, onComment }: Props = $props();
+	let { view, heading, disabled = false, onComment, suggesting = false, onToggleSuggesting }: Props = $props();
 
 	let symbolsOpen = $state(false);
 	let symRoot = $state<HTMLDivElement | null>(null);
@@ -147,10 +151,51 @@
 		{#snippet trigger()}<Icon name="more" />{/snippet}
 	</Menu>
 	<span class="grow"></span>
+	{#if onToggleSuggesting}
+		<button
+			class="mode-btn"
+			class:on={suggesting}
+			aria-pressed={suggesting}
+			title={suggesting ? 'Suggesting: your edits are tracked for review' : 'Editing: your edits change the text directly'}
+			onclick={onToggleSuggesting}
+		>
+			<Icon name={suggesting ? 'pen-line' : 'edit'} size={14} />
+			<span class="mode-label">{suggesting ? 'Suggesting' : 'Editing'}</span>
+		</button>
+	{/if}
 	<button class="icon-btn" title="Find and replace (Ctrl+F)" aria-label="Find and replace" disabled={!view} onclick={run((v) => openSearchPanel(v))}><Icon name="search" /></button>
 </div>
 
 <style>
+	.mode-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		height: 26px;
+		padding: 0 9px;
+		border: 1px solid var(--c-border);
+		border-radius: 999px;
+		background: var(--c-panel);
+		color: var(--c-secondary-text);
+		font-size: 12px;
+		font-weight: 500;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.mode-btn:hover {
+		border-color: var(--c-border-strong);
+		color: var(--c-fg);
+	}
+	.mode-btn.on {
+		border-color: var(--c-accent);
+		background: var(--c-accent-soft);
+		color: var(--c-accent-text);
+	}
+	@container (max-width: 420px) {
+		.mode-label {
+			display: none;
+		}
+	}
 	.toolbar {
 		container-type: inline-size;
 		display: flex;
