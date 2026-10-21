@@ -5,6 +5,7 @@
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 export type LayoutMode = 'split' | 'editor' | 'pdf';
+export type SpellLanguage = 'off' | 'en_US' | 'id_ID';
 
 export interface Prefs {
 	theme: ThemeChoice;
@@ -18,6 +19,10 @@ export interface Prefs {
 	fileTreeWidth: number;
 	pdfWidthPct: number;
 	pdfInvert: boolean;
+	/** Spell check dictionary for prose (LaTeX markup and math are skipped). */
+	spellLanguage: SpellLanguage;
+	/** Visual editor: render LaTeX markup and math in the editor. */
+	visualMode: boolean;
 }
 
 const KEY = 'thotex_prefs';
@@ -33,7 +38,9 @@ const DEFAULTS: Prefs = {
 	layout: 'split',
 	fileTreeWidth: 240,
 	pdfWidthPct: 46,
-	pdfInvert: false
+	pdfInvert: false,
+	spellLanguage: 'en_US',
+	visualMode: false
 };
 
 function load(): Prefs {

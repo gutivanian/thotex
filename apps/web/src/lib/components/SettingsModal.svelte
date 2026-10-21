@@ -115,6 +115,25 @@
 						{/each}
 					</select>
 				</div>
+				<div class="setting">
+					<div class="text">
+						<label class="st" for="spell-lang">Spell check</label>
+						<span class="sd">Dictionary for prose; commands and math are skipped</span>
+					</div>
+					<select
+						id="spell-lang"
+						class="field narrow"
+						value={prefs.spellLanguage}
+						onchange={(e) => {
+							prefs.spellLanguage = (e.currentTarget as HTMLSelectElement).value as typeof prefs.spellLanguage;
+							savePrefs();
+						}}
+					>
+						<option value="off">Off</option>
+						<option value="en_US">English (US)</option>
+						<option value="id_ID">Bahasa Indonesia</option>
+					</select>
+				</div>
 			{:else if section === 'compiler'}
 				<div class="setting">
 					<div class="text">

@@ -684,3 +684,57 @@ export async function explainBuild(buildId: string, language: string): Promise<A
 		body: { language }
 	});
 }
+
+// ---- Git over HTTPS and branches ----
+
+export interface GitToken {
+	id: string;
+	label: string;
+	created_at: string;
+	last_used_at: string | null;
+}
+
+export interface Branch {
+	name: string;
+	commit: string;
+	date: string;
+	subject: string;
+	ahead: number;
+	behind: number;
+}
+
+export async function listGitTokens(): Promise<GitToken[]> {
+	return (await request<{ tokens: GitToken[] }>('/api/v1/git/tokens')).tokens;
+}
+
+export async function createGitToken(label: string): Promise<{ id: string; label: string; token: string }> {
+	return request('/api/v1/git/tokens', { method: 'POST', body: { label } });
+}
+
+export async function deleteGitToken(id: string): Promise<void> {
+	await request(`/api/v1/git/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function gitRepoInfo(projectId: string): Promise<{ path: string; available: boolean; can_push: boolean }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/git`);
+}
+
+export async function listBranches(projectId: string): Promise<Branch[]> {
+	return (await request<{ branches: Branch[] }>(`/api/v1/projects/${encodeURIComponent(projectId)}/branches`)).branches;
+}
+
+export async function createBranch(projectId: string, name: string): Promise<{ name: string; commit: string }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/branches`, { method: 'POST', body: { name } });
+}
+
+export async function deleteBranch(projectId: string, name: string): Promise<void> {
+	await request(`/api/v1/projects/${encodeURIComponent(projectId)}/branches`, { method: 'DELETE', query: { name } });
+}
+
+export async function compareBranch(projectId: string, name: string): Promise<{ changes: { status: string; path: string }[] }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/branches/compare`, { query: { name } });
+}
+
+export async function mergeBranch(projectId: string, name: string): Promise<PullResult & { merged: boolean }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/branches/merge`, { method: 'POST', body: { name } });
+}

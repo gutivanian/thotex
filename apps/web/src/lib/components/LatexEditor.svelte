@@ -39,6 +39,8 @@
 	import { latex } from 'codemirror-lang-latex';
 	import { prefs } from '$lib/prefs.svelte';
 	import { wrap, toggleComment } from '$lib/latex/commands';
+	import { spellCheck } from '$lib/spell/spell';
+	import { visualMode } from '$lib/latex/visual';
 
 	interface Props {
 		/** Document text. The editor adopts external changes (e.g. file switch). */
@@ -63,6 +65,10 @@
 		highlights?: { from: number; to: number; id: string; active: boolean }[];
 		/** Fired when a highlighted range is clicked. */
 		onHighlightClick?: (id: string) => void;
+		/** Spell check dictionary ('off' disables). */
+		spellLanguage?: string;
+		/** Visual editor (rendered LaTeX). */
+		visual?: boolean;
 	}
 
 	let {
@@ -76,7 +82,9 @@
 		fileName = '',
 		readOnly = false,
 		highlights = [],
-		onHighlightClick
+		onHighlightClick,
+		spellLanguage = 'off',
+		visual = false
 	}: Props = $props();
 
 	let host = $state<HTMLDivElement | null>(null);
@@ -89,6 +97,8 @@
 	const fontConf = new Compartment();
 	const roConf = new Compartment();
 	const markConf = new Compartment();
+	const spellConf = new Compartment();
+	const visualConf = new Compartment();
 
 	function roExt(ro: boolean): Extension {
 		return [EditorState.readOnly.of(ro), EditorView.editable.of(!ro)];
@@ -241,6 +251,8 @@
 				fontConf.of(fontTheme()),
 				roConf.of(roExt(readOnly)),
 				markConf.of(markExt(highlights)),
+				spellConf.of(/\.tex$/i.test(fileName) ? spellCheck(spellLanguage) : []),
+				visualConf.of(/\.tex$/i.test(fileName) ? visualMode(visual) : []),
 				EditorView.domEventHandlers({
 					click: (e) => {
 						const el = (e.target as HTMLElement | null)?.closest?.('[data-thread]');
@@ -311,6 +323,19 @@
 				bracketConf.reconfigure(brackets ? closeBrackets() : []),
 				langConf.reconfigure(langExt()),
 				fontConf.reconfigure(fontTheme())
+			]
+		});
+	});
+
+	$effect(() => {
+		const lang = spellLanguage;
+		const vis = visual;
+		const name = fileName;
+		if (!view) return;
+		view.dispatch({
+			effects: [
+				spellConf.reconfigure(/\.tex$/i.test(name) ? spellCheck(lang) : []),
+				visualConf.reconfigure(/\.tex$/i.test(name) ? visualMode(vis) : [])
 			]
 		});
 	});

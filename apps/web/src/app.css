@@ -478,3 +478,42 @@ select {
 		min-height: 40px;
 	}
 }
+
+/* Spelling suggestions (opened by the editor's spell check on right-click). */
+.spell-menu {
+	min-width: 180px;
+	max-width: 260px;
+	padding: 4px;
+	background: var(--c-panel);
+	color: var(--c-fg);
+	border: 1px solid var(--c-border);
+	border-radius: 8px;
+	box-shadow: var(--shadow-md);
+	font: 13px var(--font-sans);
+}
+.spell-menu button {
+	display: block;
+	width: 100%;
+	padding: 6px 10px;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.spell-menu button:hover,
+.spell-menu button:focus-visible {
+	background: var(--c-primary-soft);
+	outline: none;
+}
+.spell-menu hr {
+	margin: 4px 2px;
+	border: 0;
+	border-top: 1px solid var(--c-border);
+}
+.spell-none {
+	padding: 6px 10px;
+	color: var(--c-muted);
+}

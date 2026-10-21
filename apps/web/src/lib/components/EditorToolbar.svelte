@@ -18,9 +18,13 @@
 		suggesting?: boolean;
 		/** Switch between editing and suggesting (hidden when absent). */
 		onToggleSuggesting?: () => void;
+		/** Visual editor on (rendered LaTeX). */
+		visual?: boolean;
+		/** Switch between source and visual (hidden when absent). */
+		onToggleVisual?: (on: boolean) => void;
 	}
 
-	let { view, heading, disabled = false, onComment, suggesting = false, onToggleSuggesting }: Props = $props();
+	let { view, heading, disabled = false, onComment, suggesting = false, onToggleSuggesting, visual = false, onToggleVisual }: Props = $props();
 
 	let symbolsOpen = $state(false);
 	let symRoot = $state<HTMLDivElement | null>(null);
@@ -151,6 +155,12 @@
 		{#snippet trigger()}<Icon name="more" />{/snippet}
 	</Menu>
 	<span class="grow"></span>
+	{#if onToggleVisual}
+		<div class="view-seg" role="radiogroup" aria-label="Editor view">
+			<button role="radio" aria-checked={!visual} class:on={!visual} onclick={() => onToggleVisual(false)}>Source</button>
+			<button role="radio" aria-checked={visual} class:on={visual} onclick={() => onToggleVisual(true)}>Visual</button>
+		</div>
+	{/if}
 	{#if onToggleSuggesting}
 		<button
 			class="mode-btn"
@@ -167,6 +177,29 @@
 </div>
 
 <style>
+	.view-seg {
+		display: inline-flex;
+		padding: 2px;
+		border: 1px solid var(--c-border);
+		border-radius: 999px;
+		background: var(--c-panel);
+		margin-right: 6px;
+	}
+	.view-seg button {
+		height: 22px;
+		padding: 0 10px;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--c-secondary-text);
+		font-size: 12px;
+		font-weight: 500;
+		cursor: pointer;
+	}
+	.view-seg button.on {
+		background: var(--c-primary-soft);
+		color: var(--c-primary-text);
+	}
 	.mode-btn {
 		display: inline-flex;
 		align-items: center;

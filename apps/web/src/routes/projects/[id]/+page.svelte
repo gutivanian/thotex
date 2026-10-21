@@ -76,6 +76,7 @@
 	import SettingsModal from '$lib/components/SettingsModal.svelte';
 	import ShortcutsModal from '$lib/components/ShortcutsModal.svelte';
 	import GithubPanel from '$lib/components/GithubPanel.svelte';
+	import GitPanel from '$lib/components/GitPanel.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
 	import Icon from '$lib/components/Icon.svelte';
@@ -321,6 +322,7 @@
 	let showSettings = $state(false);
 	let showShortcuts = $state(false);
 	let showGithub = $state(false);
+	let showGit = $state(false);
 	let showWordCount = $state(false);
 	let confirmDelete = $state<string | null>(null);
 	let folderDialog = $state<string | null>(null);
@@ -1508,6 +1510,7 @@
 		{ kind: 'separator' },
 		{ label: 'Download PDF', icon: 'download', disabled: !pdfUrl, onSelect: downloadPdf },
 		{ label: 'Download source (.zip)', icon: 'download', onSelect: () => void downloadProjectZip(projectId, projectName).catch((e) => fail('Download failed', e)) },
+		{ label: 'Git clone & branches', icon: 'git-branch', onSelect: () => (showGit = true) },
 		{ label: 'GitHub', icon: 'git-branch', onSelect: () => (showGithub = true) },
 		{ kind: 'separator' },
 		{ label: 'Settings', icon: 'settings', onSelect: () => (showSettings = true) }
@@ -1869,6 +1872,11 @@
 							onComment={canWrite ? startComment : undefined}
 							{suggesting}
 							onToggleSuggesting={canWrite ? () => void toggleSuggesting() : undefined}
+							visual={prefs.visualMode}
+							onToggleVisual={(on) => {
+								prefs.visualMode = on;
+								savePrefs();
+							}}
 						/>
 					{/if}
 					{#if !canWrite}
@@ -1908,6 +1916,8 @@
 									readOnly={!canWrite}
 									{highlights}
 									{onHighlightClick}
+									spellLanguage={prefs.spellLanguage}
+									visual={prefs.visualMode}
 									extraExtensions={collabOn ? collabExtensions : []}
 								/>
 							{/key}
@@ -2145,6 +2155,16 @@
 	onSettings={myRole === 'owner' ? (patch) => void changeProjectSettings(patch) : undefined}
 />
 <ShortcutsModal open={showShortcuts} onClose={() => (showShortcuts = false)} />
+
+<GitPanel
+	open={showGit}
+	{projectId}
+	{canWrite}
+	onClose={() => (showGit = false)}
+	beforeSync={flushEdits}
+	onMerged={() => void afterExternalChange()}
+	onSessionError={sessionExpired}
+/>
 
 <GithubPanel
 	open={showGithub}

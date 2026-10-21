@@ -218,22 +218,27 @@ fn tree_sha(dir: &BTreeMap<String, Node>) -> [u8; 20] {
     object_sha("tree", &body)
 }
 
+fn insert_blob(dir: &mut BTreeMap<String, Node>, parts: &[&str], sha: [u8; 20]) {
+    match parts {
+        [] => {}
+        [name] => {
+            dir.insert(name.to_string(), Node::Blob(sha));
+        }
+        [first, rest @ ..] => {
+            let node = dir.entry(first.to_string()).or_insert_with(|| Node::Tree(BTreeMap::new()));
+            if let Node::Tree(sub) = node {
+                insert_blob(sub, rest, sha);
+            }
+        }
+    }
+}
+
 /// git tree SHA of a set of files (path -> bytes).
 fn files_tree(files: &[(String, Vec<u8>)]) -> String {
     let mut root: BTreeMap<String, Node> = BTreeMap::new();
     for (path, data) in files {
         let parts: Vec<&str> = path.split('/').collect();
-        let mut dir = &mut root;
-        for part in &parts[..parts.len() - 1] {
-            let node = dir.entry(part.to_string()).or_insert_with(|| Node::Tree(BTreeMap::new()));
-            dir = match node {
-                Node::Tree(t) => t,
-                Node::Blob(_) => break,
-            };
-        }
-        if let Some(name) = parts.last() {
-            dir.insert(name.to_string(), Node::Blob(object_sha("blob", data)));
-        }
+        insert_blob(&mut root, &parts, object_sha("blob", data));
     }
     hex::encode(tree_sha(&root))
 }
