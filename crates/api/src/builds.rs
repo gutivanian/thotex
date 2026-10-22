@@ -25,6 +25,20 @@ pub const ALLOWED_ENGINES: [&str; 3] = ["xelatex", "pdflatex", "lualatex"];
 /// (`THOTEX_ARTIFACTS_DIR`, defaulting to the dev-VM path). Served only after
 /// an access check; the path prefix is re-verified here so a tampered
 /// `artifact_path` value can never escape this directory.
+/// Serializes build creation per project for the rest of the transaction,
+/// so the active-build limit cannot be passed by concurrent requests.
+pub(crate) async fn lock_project_builds(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 7262))")
+        .bind(project_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(())
+}
+
 pub(crate) fn artifacts_dir() -> String {
     std::env::var("THOTEX_ARTIFACTS_DIR")
         .unwrap_or_else(|_| "/home/hatch/workspace/thotex/artifacts".to_string())
@@ -175,8 +189,11 @@ async fn create_build(
     let root_file = thotex_common::validate_relative_path(root_file_raw)
         .map_err(|e| ApiError::bad_request("INVALID_PATH", format!("invalid root_file: {e}")))?;
 
-    // Atomic insert guarded by the active-build limit: the INSERT only fires
-    // when fewer than the project's max_active_builds are non-terminal.
+    // Insert guarded by the active-build limit: the INSERT only fires when
+    // fewer than the project's max_active_builds are non-terminal. The
+    // project lock makes concurrent requests count one after the other.
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    lock_project_builds(&mut tx, project_id).await?;
     let row: Option<(Uuid, String)> = sqlx::query_as(
         "WITH active AS (
              SELECT COUNT(*) AS n FROM builds
@@ -193,9 +210,10 @@ async fn create_build(
     .bind(i64::from(max_active))
     .bind(body.clean)
     .bind(body.draft)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
+    tx.commit().await.map_err(ApiError::internal)?;
 
     match row {
         Some((build_id, status)) => Ok((

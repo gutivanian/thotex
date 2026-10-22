@@ -64,6 +64,7 @@
 		// Undo / Redo leave the toolbar first in a narrow editor.
 		{ label: 'Undo', icon: 'undo', shortcut: 'Ctrl+Z', onSelect: run((v) => undo(v)) },
 		{ label: 'Redo', icon: 'redo', shortcut: 'Ctrl+Y', onSelect: run((v) => redo(v)) },
+		{ label: 'Find and replace', icon: 'search', shortcut: 'Ctrl+F', onSelect: run((v) => openSearchPanel(v)) },
 		{ kind: 'separator' },
 		{ label: 'Link', icon: 'link', onSelect: run((v) => insertSnippet(v, SNIPPETS.link)) },
 		{ label: 'Cross reference', icon: 'at', onSelect: run((v) => insertSnippet(v, SNIPPETS.ref)) },
@@ -105,13 +106,13 @@
 			<Icon name="chevron-down" size={13} />
 		{/snippet}
 	</Menu>
-	<span class="sep"></span>
-	<div class="group">
+	<span class="sep opt-format"></span>
+	<div class="group opt-format">
 		<button class="icon-btn" title="Bold (Ctrl+B)" aria-label="Bold" disabled={!view} onclick={run((v) => wrap(v, '\\textbf{', '}'))}><Icon name="bold" /></button>
 		<button class="icon-btn" title="Italic (Ctrl+I)" aria-label="Italic" disabled={!view} onclick={run((v) => wrap(v, '\\textit{', '}'))}><Icon name="italic" /></button>
 	</div>
-	<span class="sep"></span>
-	<div class="group">
+	<span class="sep opt-math"></span>
+	<div class="group opt-math">
 		<Menu items={mathItems} label="Insert math" triggerClass="icon-btn" disabled={!view} title="Insert math">
 			{#snippet trigger()}<Icon name="sigma" />{/snippet}
 		</Menu>
@@ -246,10 +247,31 @@
 			display: inline;
 		}
 	}
-	@container (max-width: 440px) {
-		.mode-icon,
+	@container (max-width: 520px) {
 		.find-btn {
 			display: none;
+		}
+	}
+	@container (max-width: 440px) {
+		.mode-icon {
+			display: none;
+		}
+	}
+	/* Very narrow editors (file tree and PDF open on a small screen): insert
+	   and format buttons give way; the menus and shortcuts still have them. */
+	@container (max-width: 360px) {
+		.toolbar .opt-math {
+			display: none;
+		}
+	}
+	@container (max-width: 280px) {
+		.toolbar .opt-format {
+			display: none;
+		}
+	}
+	@container (max-width: 220px) {
+		.toolbar .mode-btn {
+			padding: 0 6px;
 		}
 	}
 	@container (max-width: 440px) {

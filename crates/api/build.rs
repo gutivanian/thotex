@@ -1,6 +1,12 @@
 //! Records the commit the API is built from, served by /health as `build`.
 
 fn main() {
+    // Container builds have no .git: the commit comes in as THOTEX_BUILD_SHA.
+    println!("cargo:rerun-if-env-changed=THOTEX_BUILD_SHA");
+    if let Some(sha) = std::env::var("THOTEX_BUILD_SHA").ok().filter(|s| !s.trim().is_empty()) {
+        println!("cargo:rustc-env=THOTEX_BUILD={}", sha.trim());
+        return;
+    }
     let sha = std::process::Command::new("git")
         .args(["rev-parse", "--short=7", "HEAD"])
         .output()

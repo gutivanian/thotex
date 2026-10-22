@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
-    extract::{Query, State},
+    extract::Query,
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -329,7 +329,14 @@ async fn zotero_library(key: &str, group: Option<&str>) -> Result<String, ApiErr
         }
         return Ok(format!("groups/{g}"));
     }
-    let body = fetch(http().get(format!("https://api.zotero.org/keys/{key}")).header("Zotero-API-Version", "3"), "Zotero").await?;
+    // The key goes into the URL path: only the characters Zotero keys have.
+    if key.is_empty() || key.len() > 64 || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(ApiError::forbidden("REFS_AUTH_FAILED", "Zotero rejected the key"));
+    }
+    // An unknown key answers 404 here: that is a rejected key, not a missing item.
+    let body = fetch(http().get(format!("https://api.zotero.org/keys/{key}")).header("Zotero-API-Version", "3"), "Zotero")
+        .await
+        .map_err(|e| if e.code() == "REFS_NOT_FOUND" { ApiError::forbidden("REFS_AUTH_FAILED", "Zotero rejected the key") } else { e })?;
     let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let id = v["userID"].as_i64().ok_or_else(|| ApiError::forbidden("REFS_AUTH_FAILED", "Zotero rejected the key"))?;
     Ok(format!("users/{id}"))

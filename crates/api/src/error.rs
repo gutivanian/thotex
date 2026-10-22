@@ -22,6 +22,11 @@ impl ApiError {
         }
     }
 
+    /// The machine-readable error code.
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
     pub fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, code, message)
     }

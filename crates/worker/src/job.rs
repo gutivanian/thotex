@@ -99,7 +99,8 @@ struct Run<'a> {
     config: &'a WorkerConfig,
     job: &'a ClaimedJob,
     job_dir: PathBuf,
-    drop_privs: bool,
+    /// The compiler user of this job (uid, gid), when privileges are dropped.
+    drop: Option<(u32, u32)>,
     deadline: tokio::time::Instant,
 }
 
@@ -142,7 +143,7 @@ impl Run<'_> {
             }
             None => (program.to_string(), args),
         };
-        let mut child = spawn_tool(self.config, &prog, &argv, cwd, &self.job_dir, self.drop_privs, &env)
+        let mut child = spawn_tool(self.config, &prog, &argv, cwd, &self.job_dir, self.drop, &env)
             .map_err(|e| format!("spawn {program}: {e}"))?;
         let o = child.stdout.take();
         let e = child.stderr.take();
@@ -166,9 +167,9 @@ impl Run<'_> {
     /// Hand a directory created after the job dir was prepared to the
     /// compiler user too.
     async fn own(&self, dir: &Path) -> Result<(), String> {
-        match (self.drop_privs, self.config.priv_drop) {
-            (true, Some((uid, gid))) => prepare_unprivileged(dir, uid, gid).await,
-            _ => Ok(()),
+        match self.drop {
+            Some((uid, gid)) => prepare_unprivileged(dir, uid, gid).await,
+            None => Ok(()),
         }
     }
 }
@@ -432,16 +433,20 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         .map_err(|e| format!("mark RUNNING: {e}"))?;
 
     // --- Privilege drop: hand the job dir to the unprivileged compiler user. ---
-    let mut drop_privs = false;
-    if let Some((uid, gid)) = config.priv_drop {
-        match prepare_unprivileged(&job_dir, uid, gid).await {
-            Ok(()) => drop_privs = true,
+    // Without bubblewrap every job would see the others' directories, so each
+    // project then compiles as its own user (its cache is mode 700).
+    let mut drop: Option<(u32, u32)> = None;
+    if let Some(nobody) = config.priv_drop {
+        let ids = if config.sandbox.is_none() { project_ids(job.project_id) } else { nobody };
+        match prepare_unprivileged(&job_dir, ids.0, ids.1).await {
+            Ok(()) => drop = Some(ids),
             Err(e) => eprintln!(
                 "build {}: privilege-drop setup failed ({e}); compiling as current user (DEV ONLY)",
                 job.id
             ),
         }
     }
+    let drop_privs = drop;
 
     // A cancel that arrived during PREPARING is honored before spawning.
     if is_cancel_requested(pool, job.id).await? {
@@ -459,7 +464,7 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     // while TeX reports that cross-references or labels are not settled yet.
     // The .aux file persists in the output directory between passes.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs as u64);
-    let run = Run { pool, config, job: &job, job_dir: job_dir.clone(), drop_privs, deadline };
+    let run = Run { pool, config, job: &job, job_dir: job_dir.clone(), drop, deadline };
     let mut tool_log = String::new();
 
     // latexdiff: the change-marked document, both sides flattened.
@@ -738,7 +743,7 @@ async fn finish_success(run: &Run<'_>, src_dir: &Path, out_dir: &Path, stem: &st
             if copy_regular(&svg, &dest).await.is_err() {
                 return finish_failed(pool, job.id, "SVG_FAILED", "dvisvgm produced no SVG".into(), log).await;
             }
-            mark_succeeded(pool, job.id, &dest, None, &log).await
+            mark_succeeded(config, pool, job.id, &dest, None, &log).await
         }
         Kind::Preview | Kind::Diff => {
             let pdf = out_dir.join(format!("{stem}.pdf"));
@@ -746,7 +751,7 @@ async fn finish_success(run: &Run<'_>, src_dir: &Path, out_dir: &Path, stem: &st
                 return finish_failed(pool, job.id, "INVALID_ARTIFACT", format!("{} produced no valid PDF", job.engine), log).await;
             }
             let dest = store_pdf(config, job.id, &pdf).await?;
-            mark_succeeded(pool, job.id, &dest, None, &log).await
+            mark_succeeded(config, pool, job.id, &dest, None, &log).await
         }
         Kind::Html | Kind::Odt | Kind::Arxiv => {
             let pdf = out_dir.join(format!("{stem}.pdf"));
@@ -796,7 +801,7 @@ async fn finish_success(run: &Run<'_>, src_dir: &Path, out_dir: &Path, stem: &st
             match stored {
                 Ok(()) if tokio::fs::metadata(&expected).await.is_ok() => {
                     let dest = store_pdf(config, job.id, &pdf).await?;
-                    mark_succeeded(pool, job.id, &dest, None, &log).await
+                    mark_succeeded(config, pool, job.id, &dest, None, &log).await
                 }
                 Ok(()) => finish_failed(pool, job.id, "EXPORT_FAILED", "the export produced no output".into(), log).await,
                 Err(e) => finish_failed(pool, job.id, "EXPORT_FAILED", e, log).await,
@@ -814,7 +819,32 @@ async fn store_pdf(config: &WorkerConfig, build_id: Uuid, pdf: &Path) -> Result<
     Ok(dest)
 }
 
-async fn mark_succeeded(pool: &PgPool, build_id: Uuid, artifact: &Path, url: Option<&str>, log: &str) -> Result<(), String> {
+/// Restrict a build's artifacts to the API's group (see WorkerConfig).
+async fn seal_artifacts(config: &WorkerConfig, build_id: Uuid) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(gid) = config.artifacts_gid else { return Ok(()) };
+    let mut stack = vec![PathBuf::from(&config.artifacts_root).join(build_id.to_string())];
+    while let Some(path) = stack.pop() {
+        let meta = tokio::fs::symlink_metadata(&path).await.map_err(|e| format!("{}: {e}", path.display()))?;
+        let mode = if meta.is_dir() { 0o750 } else { 0o640 };
+        std::os::unix::fs::lchown(&path, Some(0), Some(gid)).map_err(|e| format!("chown {}: {e}", path.display()))?;
+        if !meta.file_type().is_symlink() {
+            tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .await
+                .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+        }
+        if meta.is_dir() {
+            let mut rd = tokio::fs::read_dir(&path).await.map_err(|e| e.to_string())?;
+            while let Ok(Some(entry)) = rd.next_entry().await {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn mark_succeeded(config: &WorkerConfig, pool: &PgPool, build_id: Uuid, artifact: &Path, url: Option<&str>, log: &str) -> Result<(), String> {
+    seal_artifacts(config, build_id).await?;
     sqlx::query(
         "UPDATE builds SET status = 'SUCCEEDED', artifact_path = $1, artifact_url = $2, log = $3, completed_at = now()
          WHERE id = $4",
@@ -1034,7 +1064,7 @@ async fn validate_success(
         None => None,
     };
 
-    mark_succeeded(pool, job.id, &dest, artifact_url.as_deref(), &log).await
+    mark_succeeded(config, pool, job.id, &dest, artifact_url.as_deref(), &log).await
 }
 
 /// Build the compiler command. With `drop_privs`, the binary is executed via
@@ -1050,7 +1080,7 @@ fn spawn_compiler(
     src_dir: &Path,
     out_dir: &Path,
     job_dir: &Path,
-    drop_privs: bool,
+    drop_privs: Option<(u32, u32)>,
 ) -> Result<tokio::process::Child, String> {
     let mut args: Vec<OsString> = vec![
         "-interaction=nonstopmode".into(),
@@ -1101,18 +1131,9 @@ fn spawn_tool(
     args: &[OsString],
     cwd: &Path,
     job_dir: &Path,
-    drop_privs: bool,
+    drop: Option<(u32, u32)>,
     extra_env: &[(&str, OsString)],
 ) -> Result<tokio::process::Child, String> {
-    let drop = if drop_privs {
-        Some(
-            config
-                .priv_drop
-                .ok_or("privilege drop requested but not configured")?,
-        )
-    } else {
-        None
-    };
     let is_biber = Path::new(program).file_name().is_some_and(|n| n == "biber");
     let sandbox = config
         .sandbox
@@ -1236,6 +1257,14 @@ async fn bibliography_tool(out_dir: &Path, stem: &str) -> Option<BibTool> {
         .ok()?;
     let aux = String::from_utf8_lossy(&aux);
     aux.contains("\\bibdata{").then_some(BibTool::Bibtex)
+}
+
+/// The compiler user of a project when no bubblewrap separates jobs: a uid
+/// (and gid) of its own in 100000..1100000, derived from the project id.
+fn project_ids(project_id: Uuid) -> (u32, u32) {
+    let h = Sha256::digest(project_id.as_bytes());
+    let n = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) % 1_000_000;
+    (100_000 + n, 100_000 + n)
 }
 
 /// Make the job directory exclusively owned by the unprivileged compiler user.

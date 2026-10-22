@@ -581,6 +581,7 @@ struct Queued<'a> {
 /// Insert a QUEUED build (and the older files of a comparison) atomically.
 async fn queue(state: &AppState, q: Queued<'_>, old: Option<Vec<(String, Vec<u8>)>>) -> Result<Uuid, ApiError> {
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    crate::builds::lock_project_builds(&mut tx, q.project_id).await?;
     let row: Option<(Uuid,)> = sqlx::query_as(
         "WITH active AS (
              SELECT COUNT(*) AS n FROM builds

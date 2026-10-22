@@ -1,0 +1,9 @@
+# Testing only: publishes Postgres on 127.0.0.1 for the e2e suites' setup
+# queries. Never use this override in production.
+#   docker compose -f compose.yml -f compose.qa.yml up -d --build
+services:
+  db:
+    # A published port needs a network with outside access.
+    networks: [backend, frontend]
+    ports:
+      - "127.0.0.1:${THOTEX_QA_DB_PORT:-55432}:5432"

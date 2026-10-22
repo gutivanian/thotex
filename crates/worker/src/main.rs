@@ -67,6 +67,9 @@ pub struct WorkerConfig {
     pub sandbox_note: String,
     /// Resource limits of every TeX tool process (setrlimit, inherited).
     pub limits: Limits,
+    /// Group of the API (THOTEX_ARTIFACTS_GID): stored artifacts become
+    /// root:<gid> 0750/0640, readable by the API and by no compiler user.
+    pub artifacts_gid: Option<u32>,
 }
 
 /// Per-process limits for the TeX tools: they hold in every deployment
@@ -202,6 +205,7 @@ impl WorkerConfig {
             sandbox_biber: false,
             sandbox_note: String::new(),
             limits: Limits::from_env(),
+            artifacts_gid: std::env::var("THOTEX_ARTIFACTS_GID").ok().and_then(|v| v.trim().parse().ok()),
         };
         config.enable_sandbox();
         config.sandbox_note.push_str(&format!(

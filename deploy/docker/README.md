@@ -19,7 +19,8 @@ The build log names the sandbox and the limits on its first line.
 
 ```bash
 cp deploy/docker/.env.example deploy/docker/.env    # set THOTEX_DB_PASSWORD
-docker compose -f deploy/docker/compose.yml up -d --build
+THOTEX_BUILD_SHA=$(git rev-parse --short=7 HEAD) \
+  docker compose -f deploy/docker/compose.yml up -d --build
 curl localhost:8080/ready                            # {"status":"ready"}
 ```
 

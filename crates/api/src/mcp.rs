@@ -309,17 +309,21 @@ async fn call(state: &AppState, user: Uuid, name: &str, args: &Value) -> Result<
                 Some(r) => thotex_common::validate_relative_path(r).map_err(|e| format!("invalid root_file: {e}"))?,
                 None => root_default.unwrap_or_else(|| "main.tex".to_string()),
             };
+            let mut tx = state.pool.begin().await.map_err(|e| e.to_string())?;
+            crate::builds::lock_project_builds(&mut tx, pid).await.map_err(api)?;
             let row: Option<(Uuid,)> = sqlx::query_as(
-                "WITH active AS (SELECT COUNT(*) AS n FROM builds WHERE project_id = $1 AND status IN ('QUEUED', 'PREPARING', 'RUNNING'))
+                "WITH active AS (SELECT COUNT(*) AS n FROM builds WHERE project_id = $1 AND kind <> 'preview'
+                                 AND status IN ('QUEUED', 'PREPARING', 'RUNNING'))
                  INSERT INTO builds (project_id, engine, root_file) SELECT $1, $2, $3 FROM active WHERE active.n < $4 RETURNING id",
             )
             .bind(pid)
             .bind(&engine)
             .bind(&root)
             .bind(i64::from(max_active))
-            .fetch_optional(&state.pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
             let (build_id,) = row.ok_or_else(|| "too many builds are running for this project; try again shortly".to_string())?;
             // Wait for the worker (at most two minutes).
             for _ in 0..240 {

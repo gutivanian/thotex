@@ -7,6 +7,9 @@
 
 # ---- Rust: API + worker ----
 FROM rust:1-bookworm AS rust-build
+# Commit shown by /health (the build context has no .git).
+ARG THOTEX_BUILD_SHA=unknown
+ENV THOTEX_BUILD_SHA=$THOTEX_BUILD_SHA
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
@@ -31,12 +34,13 @@ RUN apt-get update \
       texlive-xetex texlive-luatex texlive-latex-recommended texlive-latex-extra \
       texlive-pictures texlive-science texlive-fonts-recommended texlive-fonts-extra-links \
       texlive-bibtex-extra texlive-lang-european texlive-plain-generic texlive-extra-utils \
-      biber chktex latexdiff dvisvgm tex4ht lmodern fonts-lmodern \
+      biber chktex latexdiff dvisvgm tex4ht lmodern fonts-lmodern fonts-hosny-amiri tex-gyre fonts-texgyre \
  && rm -rf /var/lib/apt/lists/*
 
 # ---- API: /api/v1, /collab (proxied), git, the SPA ----
 FROM tex AS api
-RUN useradd --system --uid 10001 --home-dir /data thotex \
+RUN groupadd --system --gid 10001 thotex \
+ && useradd --system --uid 10001 --gid 10001 --home-dir /data thotex \
  && mkdir -p /data/git /data/artifacts \
  && chown thotex:thotex /data/git
 COPY --from=rust-build /usr/local/bin/thotex-api /usr/local/bin/thotex-api
@@ -62,7 +66,8 @@ COPY --from=rust-build /usr/local/bin/thotex-worker /usr/local/bin/thotex-worker
 ENV THOTEX_XELATEX=/usr/bin/xelatex \
     THOTEX_WORK_ROOT=/data/work \
     THOTEX_ARTIFACTS_DIR=/data/artifacts \
-    THOTEX_SANDBOX=container
+    THOTEX_SANDBOX=container \
+    THOTEX_ARTIFACTS_GID=10001
 CMD ["thotex-worker"]
 
 # ---- Collaboration service (Hocuspocus) ----

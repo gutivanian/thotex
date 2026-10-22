@@ -31,7 +31,11 @@ services:
     restart: unless-stopped
 
   api:
-    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: api }
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      target: api
+      args: { THOTEX_BUILD_SHA: "${THOTEX_BUILD_SHA:-unknown}" }
     image: thotex-api:${THOTEX_VERSION:-local}
     environment:
       DATABASE_URL: *db_url
@@ -57,7 +61,11 @@ services:
     restart: unless-stopped
 
   worker:
-    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: worker }
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      target: worker
+      args: { THOTEX_BUILD_SHA: "${THOTEX_BUILD_SHA:-unknown}" }
     image: thotex-worker:${THOTEX_VERSION:-local}
     environment:
       DATABASE_URL: *db_url
@@ -68,6 +76,9 @@ services:
       - artifacts:/data/artifacts
     # The compiler runs untrusted LaTeX: keep this block.
     networks: [backend]
+    # The API applies the migrations when it starts.
+    depends_on:
+      api: { condition: service_healthy }
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -78,8 +89,6 @@ services:
     cpus: ${THOTEX_WORKER_CPUS:-2}
     pids_limit: 512
     init: true
-    depends_on:
-      db: { condition: service_healthy }
     restart: unless-stopped
 
   collab:
@@ -89,7 +98,7 @@ services:
       DATABASE_URL: *db_url
     networks: [backend]
     depends_on:
-      db: { condition: service_healthy }
+      api: { condition: service_healthy }
     restart: unless-stopped
 
 networks:
