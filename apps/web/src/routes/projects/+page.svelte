@@ -397,6 +397,15 @@
 	const active = $derived(projects.filter((p) => !p.trashed && !p.archived));
 	const sharedCount = $derived(active.filter((p) => p.role && p.role !== 'owner').length);
 	const archivedCount = $derived(projects.filter((p) => p.archived && !p.trashed).length);
+	/** Heading of the current list (the sidebar's selection). */
+	const viewTitle = $derived.by(() => {
+		if (view === 'shared') return ['Shared with ', 'you'];
+		if (view === 'mine') return ['Your ', 'projects'];
+		if (view === 'archived') return ['Archived ', 'projects'];
+		if (view === 'trash') return ['', 'Trash'];
+		const tag = view.startsWith('tag:') ? tags.find((t) => `tag:${t.id}` === view) : undefined;
+		return tag ? ['Tag ', tag.name] : ['All ', 'projects'];
+	});
 	const trashCount = $derived(projects.filter((p) => p.trashed).length);
 
 	const accountItems = $derived<MenuItem[]>([
@@ -468,7 +477,7 @@
 		<header class="page-head">
 			<div>
 				<p class="eyebrow">Your workspace</p>
-				<h1>{view === 'shared' ? 'Shared with ' : view === 'mine' ? 'Your ' : 'All '}<span class="ink">{view === 'shared' ? 'you' : 'projects'}</span></h1>
+				<h1>{viewTitle[0]}<span class="ink">{viewTitle[1]}</span></h1>
 			</div>
 			<div class="mobile-only">
 				<Menu items={newItems} label="New project" triggerClass="btn primary" align="end">
@@ -487,6 +496,18 @@
 			<Icon name="search" />
 			<input class="field" type="search" bind:value={query} placeholder="Search in all projects…" aria-label="Search projects" />
 		</div>
+
+		<!-- Phones: the sidebar's lists as a row of chips. -->
+		<nav class="chips" aria-label="Project views">
+			{#each [['all', 'All', active.length], ['mine', 'Yours', active.length - sharedCount], ['shared', 'Shared', sharedCount], ['archived', 'Archived', archivedCount], ['trash', 'Trash', trashCount]] as [id, label, n] (id)}
+				<button class="chip" class:on={view === id} aria-current={view === id ? 'page' : undefined} onclick={() => (view = String(id))}>{label} <span class="n">{n}</span></button>
+			{/each}
+			{#each tags as tg (tg.id)}
+				<button class="chip" class:on={view === `tag:${tg.id}`} aria-current={view === `tag:${tg.id}` ? 'page' : undefined} onclick={() => (view = `tag:${tg.id}`)}>
+					<span class="dot" style:background={tg.color || 'var(--c-muted)'} aria-hidden="true"></span>{tg.name}
+				</button>
+			{/each}
+		</nav>
 
 		{#if loading}
 			<div class="table skeleton" aria-busy="true">
@@ -1154,6 +1175,9 @@
 	.mobile-only {
 		display: none;
 	}
+	.chips {
+		display: none;
+	}
 
 	@media (max-width: 820px) {
 		.sidebar {
@@ -1168,7 +1192,45 @@
 			padding: var(--space-8) var(--space-4) var(--space-6);
 		}
 		.tr {
-			grid-template-columns: minmax(0, 1fr) auto 36px;
+			grid-template-columns: minmax(0, 1fr) auto 44px;
+		}
+		.chips {
+			display: flex;
+			gap: 6px;
+			overflow-x: auto;
+			margin: 0 calc(-1 * var(--space-4)) var(--space-3);
+			padding: 2px var(--space-4) 6px;
+			scrollbar-width: none;
+		}
+		.chip {
+			flex: none;
+			display: inline-flex;
+			align-items: center;
+			gap: 6px;
+			height: 36px;
+			padding: 0 14px;
+			border: 1px solid var(--c-border);
+			border-radius: 999px;
+			background: var(--c-panel);
+			color: var(--c-secondary-text);
+			font: inherit;
+			font-size: 13px;
+			font-weight: 500;
+			cursor: pointer;
+		}
+		.chip.on {
+			border-color: var(--c-primary);
+			background: var(--c-primary-soft);
+			color: var(--c-primary-text);
+		}
+		.chip .n {
+			color: var(--c-muted);
+			font-variant-numeric: tabular-nums;
+		}
+		.chip .dot {
+			width: 8px;
+			height: 8px;
+			border-radius: 50%;
 		}
 		.owner-col {
 			display: none;

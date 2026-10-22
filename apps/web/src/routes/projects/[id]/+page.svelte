@@ -95,7 +95,7 @@
 	import { parseLabels, parseBib, bibKeys, EMPTY_INDEX, type RefIndex } from '$lib/latex/refs';
 	import Modal from '$lib/components/Modal.svelte';
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
-	import Icon from '$lib/components/Icon.svelte';
+	import Icon, { type IconName } from '$lib/components/Icon.svelte';
 	import ShareModal from '$lib/components/ShareModal.svelte';
 	import HistoryPanel from '$lib/components/HistoryPanel.svelte';
 	import HistoryView from '$lib/components/HistoryView.svelte';
@@ -1681,6 +1681,50 @@
 		focusMode = !focusMode;
 	}
 
+	const SIDE_LABEL: Record<SideTab, string> = {
+		files: 'Files',
+		search: 'Search',
+		builds: 'Builds',
+		versions: 'History',
+		review: 'Review',
+		chat: 'Chat',
+		ai: 'AI'
+	};
+	const SIDE_ICON: Record<SideTab, IconName> = {
+		files: 'files',
+		search: 'search',
+		builds: 'archive',
+		versions: 'history',
+		review: 'message',
+		chat: 'message',
+		ai: 'sparkle'
+	};
+
+	/** Phones: show a side panel (always opens, never toggles). */
+	function phonePanel(tab: SideTab) {
+		sideTab = tab;
+		showMobile('files');
+	}
+
+	/** Phones have no menubar or rail: the essentials, then every command. */
+	const mobileMenu = $derived<MenuItem[]>([
+		{ label: 'Recompile', icon: 'refresh', disabled: buildBusy, onSelect: () => (void compile(), showMobile('preview')) },
+		{ label: 'Share', icon: 'users', onSelect: () => (showShare = true) },
+		{ label: 'Export', icon: 'external', onSelect: () => (showExport = true) },
+		{ label: 'Compare versions', icon: 'arrow-left-right', onSelect: () => (showCompare = true) },
+		{ label: 'Download PDF', icon: 'download', disabled: !pdfUrl, onSelect: downloadPdf },
+		{ kind: 'separator' },
+		{ label: 'Search project', icon: 'search', onSelect: () => phonePanel('search') },
+		{ label: 'Review', icon: 'message', onSelect: () => phonePanel('review') },
+		{ label: 'Chat', icon: 'message', onSelect: () => phonePanel('chat') },
+		{ label: 'AI assistant', icon: 'sparkle', onSelect: () => phonePanel('ai') },
+		{ label: 'File history', icon: 'history', onSelect: () => phonePanel('versions') },
+		{ label: 'Compile history', icon: 'archive', onSelect: () => phonePanel('builds') },
+		{ kind: 'separator' },
+		{ label: 'Settings', icon: 'settings', onSelect: () => (showSettings = true) },
+		{ label: 'All commands', icon: 'search', onSelect: () => (showPalette = true) }
+	]);
+
 	function openSide(tab: SideTab) {
 		if (sideOpen && sideTab === tab) sideOpen = false;
 		else {
@@ -2043,9 +2087,16 @@
 			<button class="btn primary share-btn" onclick={() => (showShare = true)} title="Share this project">
 				<Icon name="users" size={15} /><span class="hide-sm">Share</span>
 			</button>
-			<Menu items={layoutItems} label="Layout options" triggerClass="btn ghost" align="end">
-				{#snippet trigger()}<Icon name="layout" size={15} /><span class="hide-sm">Layout</span>{/snippet}
-			</Menu>
+			<span class="hide-sm">
+				<Menu items={layoutItems} label="Layout options" triggerClass="btn ghost" align="end">
+					{#snippet trigger()}<Icon name="layout" size={15} /><span>Layout</span>{/snippet}
+				</Menu>
+			</span>
+			<span class="show-sm">
+				<Menu items={mobileMenu} label="Menu" triggerClass="btn ghost" align="end">
+					{#snippet trigger()}<Icon name="menu" size={17} />{/snippet}
+				</Menu>
+			</span>
 			<Menu items={accountMenu} label="Account" triggerClass="avatar-btn" align="end">
 				{#snippet trigger()}<span class="avatar" aria-hidden="true">{(email ?? '?').slice(0, 1).toUpperCase()}</span>{/snippet}
 			</Menu>
@@ -2063,7 +2114,7 @@
 			</div>
 		</div>
 	{:else}
-		<div
+		<main
 			class="workspace"
 			style:--side-w={`${prefs.fileTreeWidth}px`}
 			style:--pdf-w={`${prefs.pdfWidthPct}%`}
@@ -2438,10 +2489,17 @@
 					{/if}
 				</section>
 			{/if}
-		</div>
+		</main>
 
 		<nav class="mobile-tabs" aria-label="Project views">
-			<button class:active={mobileTab === 'files'} onclick={() => showMobile('files')}><Icon name="files" /> Files</button>
+			<button
+				class:active={mobileTab === 'files'}
+				onclick={() => {
+					// Tapping the side tab again goes back to the file tree.
+					if (mobileTab === 'files' && sideTab !== 'files') sideTab = 'files';
+					showMobile('files');
+				}}><Icon name={SIDE_ICON[sideTab]} /> {SIDE_LABEL[sideTab]}</button
+			>
 			<button class:active={mobileTab === 'editor'} onclick={() => showMobile('editor')}>
 				<Icon name="edit" /> Editor{#if dirtyPaths.length > 0}<span class="mdot" aria-label="Unsaved changes"></span>{/if}
 			</button>
@@ -3236,7 +3294,13 @@
 			display: none;
 		}
 	}
+	.show-sm {
+		display: none;
+	}
 	@media (max-width: 900px) {
+		.show-sm {
+			display: contents;
+		}
 		.menubar,
 		.rail,
 		.resizer,

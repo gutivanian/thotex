@@ -78,7 +78,9 @@
 		{ label: 'Title block', onSelect: run((v) => insertSnippet(v, SNIPPETS.title)) },
 		{ kind: 'separator' },
 		...(onComment ? [{ label: 'Add comment', icon: 'quote' as const, onSelect: () => onComment?.() }] : []),
-		{ label: 'Toggle comment', shortcut: 'Ctrl+/', onSelect: run(toggleComment) }
+		{ label: 'Toggle comment', shortcut: 'Ctrl+/', onSelect: run(toggleComment) },
+		// The Source / Visual switch leaves the toolbar on a phone.
+		...(onToggleVisual ? [{ kind: 'separator' as const }, { label: 'Visual editor', checked: visual, onSelect: () => onToggleVisual?.(!visual) }] : [])
 	]);
 
 	$effect(() => {
@@ -230,6 +232,11 @@
 	}
 	@container (max-width: 640px) {
 		.mode-label {
+			display: none;
+		}
+	}
+	@container (max-width: 440px) {
+		.view-seg {
 			display: none;
 		}
 	}

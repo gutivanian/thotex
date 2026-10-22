@@ -28,6 +28,8 @@
 
 	onMount(() => {
 		if (getToken()) goto(next(), { replaceState: true });
+		// Links such as the landing page's "Start writing" open the sign-up form.
+		if (new URLSearchParams(location.search).get('mode') === 'register') mode = 'register';
 	});
 
 	async function submit() {
