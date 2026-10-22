@@ -40,6 +40,8 @@
 
 	let projects = $state<Project[]>([]);
 	let loading = $state(true);
+	/** A fresh list is on its way (the cached one may be shown meanwhile). */
+	let refreshing = $state(false);
 	let error = $state<string | null>(null);
 	let query = $state('');
 	let sortKey = $state<'name' | 'updated_at'>('updated_at');
@@ -193,6 +195,7 @@
 			}
 		}
 		loading = projects.length === 0;
+		refreshing = true;
 		try {
 			// In parallel: one round trip instead of three.
 			const [p, m, t] = await Promise.all([listProjects(), getMe().catch(() => null), listTags().catch(() => [])]);
@@ -208,6 +211,7 @@
 			if (!sessionExpired(e)) error = errMsg(e);
 		} finally {
 			loading = false;
+			refreshing = false;
 		}
 	}
 
@@ -559,7 +563,7 @@
 				</div>
 			</div>
 		{:else}
-			<div class="table" role="table" aria-label="Projects">
+			<div class="table" role="table" aria-label="Projects" aria-busy={refreshing}>
 				<div class="tr th" role="row">
 					<span class="sort" role="columnheader" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
 						<button class="sort-btn" onclick={() => toggleSort('name')}>Title {#if sortKey === 'name'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}</button>
