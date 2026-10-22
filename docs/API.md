@@ -1627,13 +1627,19 @@ call; the server never stores it. GitHub failures map to `GITHUB_*` codes
 (never 401): `GITHUB_TOKEN_REQUIRED` (400), `GITHUB_AUTH_FAILED` (403),
 `GITHUB_FORBIDDEN` (403), `GITHUB_NOT_FOUND` (404), `GITHUB_RATE_LIMITED`
 (429), `GITHUB_ERROR` / `GITHUB_UNREACHABLE` (502).
-- Sign in with GitHub (OAuth app, optional): `GET /github/oauth/status` →
-  `{configured}`; `GET /github/oauth/authorize` → `{url}` for a popup (scope
-  `repo`, 10-minute `state`); GitHub redirects to
-  `GET /github/oauth/callback`, a small page that puts the token (and the
-  account name) in the opener's localStorage and posts
-  `{type: 'thotex-github', ok}` to it. Nothing is stored server-side. Env:
-  `THOTEX_GITHUB_CLIENT_ID`, `THOTEX_GITHUB_CLIENT_SECRET`, `THOTEX_PUBLIC_URL`.
+- Sign in with GitHub (optional; GitHub App from the manifest flow or the
+  environment, or an OAuth app): `GET /github/oauth/status` →
+  `{configured, install_url, can_setup}`; `GET /github/oauth/authorize` →
+  `{url}` for a popup (10-minute `state`); GitHub redirects to
+  `GET /github/oauth/callback`, a page that puts the token, refresh token,
+  expiry and account name in the opener's localStorage and posts
+  `{type: 'thotex-github', ok}`. `POST /github/oauth/refresh
+  {refresh_token}` → `{token, refresh_token, expires_at}`. Setup
+  (administrator): `POST /github/app/manifest` → `{action, manifest}` for a
+  form POST to GitHub; GitHub returns to `GET /github/app/created` (stores the
+  app, then redirects to its install page) and, after an install or a change
+  of repositories, to `GET /github/app/installed` (posts
+  `{type: 'thotex-github-installed'}`). Nothing user-specific is stored.
 - `GET /github/repos` → `{login, repos: [{full_name, private, default_branch, can_push}]}`.
 - `GET /projects/{id}/github` (member) → `{linked, repo, branch,
   base_commit, synced_at, local_changes: {changed, deleted}, remote: {head,

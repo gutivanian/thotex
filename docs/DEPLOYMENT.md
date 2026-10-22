@@ -1270,15 +1270,26 @@ finds; the API reads TeX Live from `THOTEX_TEXBIN` (default
 
 ### 22.3a Sign in with GitHub (2026-10-22)
 
-GitHub sync accepts a pasted access token, or — when an OAuth app is
-configured — "Continue with GitHub". Create the app at
-github.com/settings/developers → OAuth Apps → New: homepage
-`https://thotex.gutivanian.id`, callback
-`https://thotex.gutivanian.id/api/v1/github/oauth/callback`. Put
-`THOTEX_GITHUB_CLIENT_ID` and `THOTEX_GITHUB_CLIENT_SECRET` in the API's
-environment (dev VM: next to the other secrets in `/home/hatch/.config/thotex/`;
-Docker: `deploy/docker/.env`) and restart the API. The token stays in the
-user's browser, as before.
+Users connect GitHub with "Continue with GitHub" and pick repositories with
+"Choose repositories", like Vercel. Behind it is one GitHub App per server:
+
+- **One click (recommended):** the administrator opens any project → File →
+  GitHub → **Set up GitHub**. GitHub shows a prefilled "Create GitHub App"
+  form (permissions: Contents and Administration read/write, Metadata read;
+  callback, setup and redirect URLs on `THOTEX_PUBLIC_URL`); after Create,
+  ThoTeX receives the app's credentials (manifest flow) and stores them in
+  `app_settings` (key `github_app`), then GitHub asks where to install it.
+  The administrator is the first account on the server, or anyone listed in
+  `THOTEX_ADMIN_EMAILS` (comma-separated).
+- **Or by hand:** `THOTEX_GITHUB_CLIENT_ID`, `THOTEX_GITHUB_CLIENT_SECRET`
+  (and `THOTEX_GITHUB_APP_SLUG` for the install link) in the API's
+  environment. These win over `app_settings`. An OAuth app works too
+  (no slug, scope `repo`, access to all of the user's repositories).
+
+The app's user tokens last 8 hours; the browser renews them through
+`POST /api/v1/github/oauth/refresh` (the client secret stays on the server).
+Tokens stay in the user's browser; the server stores none. To remove the
+app: delete it on GitHub and `DELETE FROM app_settings WHERE key='github_app'`.
 
 ### 22.4 Two deployments, one code base (2026-10-22)
 

@@ -24,7 +24,7 @@ use std::sync::{Mutex, OnceLock};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    response::{Html, IntoResponse, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -49,6 +49,10 @@ pub fn routes() -> Router<AppState> {
         .route("/github/oauth/status", get(oauth_status))
         .route("/github/oauth/authorize", get(oauth_authorize))
         .route("/github/oauth/callback", get(oauth_callback))
+        .route("/github/oauth/refresh", post(oauth_refresh))
+        .route("/github/app/manifest", post(app_manifest))
+        .route("/github/app/created", get(app_created))
+        .route("/github/app/installed", get(app_installed))
         .route("/projects/import/github", post(import_repo))
         .route(
             "/projects/{id}/github",
@@ -58,28 +62,80 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/{id}/github/pull", post(pull))
 }
 
-// ---- Sign in with GitHub (OAuth app) ----
+// ---- Sign in with GitHub (GitHub App, or an OAuth app) ----
+//
+// The app comes from the environment (THOTEX_GITHUB_CLIENT_ID / _SECRET,
+// optional THOTEX_GITHUB_APP_SLUG) or, more simply, from "Set up GitHub" in
+// the UI: GitHub's manifest flow creates a GitHub App and hands its
+// credentials back, stored in `app_settings`. Users then "Continue with
+// GitHub" (OAuth authorize) and pick repositories by installing the app,
+// like Vercel. Tokens live in the user's browser only.
 
+#[derive(Clone)]
 struct OauthConfig {
     id: String,
     secret: String,
+    /// GitHub App slug (for the install link); None for an OAuth app.
+    slug: Option<String>,
     public_url: String,
 }
 
-fn oauth_config() -> Option<OauthConfig> {
-    let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    Some(OauthConfig {
-        id: get("THOTEX_GITHUB_CLIENT_ID")?,
-        secret: get("THOTEX_GITHUB_CLIENT_SECRET")?,
-        public_url: get("THOTEX_PUBLIC_URL")?.trim_end_matches('/').to_string(),
-    })
+impl OauthConfig {
+    fn install_url(&self) -> Option<String> {
+        self.slug.as_ref().map(|s| format!("https://github.com/apps/{s}/installations/new"))
+    }
+}
+
+fn env_nonempty(k: &str) -> Option<String> {
+    std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+fn public_url() -> Option<String> {
+    env_nonempty("THOTEX_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string())
+}
+
+/// The database copy, re-read at most once a minute once it exists.
+fn app_cache() -> &'static Mutex<Option<(std::time::Instant, Option<(String, String, String)>)>> {
+    static C: OnceLock<Mutex<Option<(std::time::Instant, Option<(String, String, String)>)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(None))
+}
+
+async fn oauth_config(state: &AppState) -> Option<OauthConfig> {
+    let public_url = public_url()?;
+    if let (Some(id), Some(secret)) = (env_nonempty("THOTEX_GITHUB_CLIENT_ID"), env_nonempty("THOTEX_GITHUB_CLIENT_SECRET")) {
+        return Some(OauthConfig { id, secret, slug: env_nonempty("THOTEX_GITHUB_APP_SLUG"), public_url });
+    }
+    let cached = {
+        let c = app_cache().lock().unwrap_or_else(|e| e.into_inner());
+        c.as_ref().filter(|(t, _)| t.elapsed() < std::time::Duration::from_secs(60)).map(|(_, v)| v.clone())
+    };
+    let app = match cached {
+        Some(v) => v,
+        None => {
+            let row: Option<(Value,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = 'github_app'")
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten();
+            let v = row.and_then(|(v,)| {
+                Some((v["client_id"].as_str()?.to_string(), v["client_secret"].as_str()?.to_string(), v["slug"].as_str()?.to_string()))
+            });
+            // Only a found app is cached: setup elsewhere shows up at once.
+            if v.is_some() {
+                *app_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), v.clone()));
+            }
+            v
+        }
+    };
+    let (id, secret, slug) = app?;
+    Some(OauthConfig { id, secret, slug: Some(slug), public_url })
 }
 
 fn oauth_redirect(cfg: &OauthConfig) -> String {
     format!("{}/api/v1/github/oauth/callback", cfg.public_url)
 }
 
-/// OAuth `state` values issued in the last 10 minutes.
+/// OAuth / manifest `state` values issued in the last 10 minutes.
 fn oauth_states() -> &'static Mutex<HashMap<String, std::time::Instant>> {
     static S: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
     S.get_or_init(|| Mutex::new(HashMap::new()))
@@ -87,28 +143,64 @@ fn oauth_states() -> &'static Mutex<HashMap<String, std::time::Instant>> {
 
 const OAUTH_STATE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
-async fn oauth_status(_auth: AuthUser) -> Json<Value> {
-    Json(json!({ "data": { "configured": oauth_config().is_some() } }))
-}
-
-/// The GitHub sign-in URL for a popup. Scope `repo`: read and write the
-/// user's repositories (private ones too) and create new ones.
-async fn oauth_authorize(_auth: AuthUser) -> Result<Json<Value>, ApiError> {
-    let cfg = oauth_config().ok_or_else(|| {
-        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "GITHUB_OAUTH_NOT_CONFIGURED", "Sign-in with GitHub is not configured on this server")
-    })?;
+fn new_state() -> String {
     let mut raw = [0u8; 16];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
     let state = hex::encode(raw);
-    {
+    let mut map = oauth_states().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, t| t.elapsed() < OAUTH_STATE_TTL);
+    map.insert(state.clone(), std::time::Instant::now());
+    state
+}
+
+fn take_state(state: Option<&str>) -> bool {
+    state.is_some_and(|s| {
         let mut map = oauth_states().lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, t| t.elapsed() < OAUTH_STATE_TTL);
-        map.insert(state.clone(), std::time::Instant::now());
+        map.remove(s).is_some_and(|t| t.elapsed() < OAUTH_STATE_TTL)
+    })
+}
+
+/// Who may create the server's GitHub App: THOTEX_ADMIN_EMAILS, or else the
+/// first account on the server.
+async fn is_admin(state: &AppState, user_id: Uuid) -> bool {
+    if let Some(list) = env_nonempty("THOTEX_ADMIN_EMAILS") {
+        let email: Option<(String,)> = sqlx::query_as("SELECT email FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+        return email.is_some_and(|(e,)| list.split(',').any(|a| a.trim().eq_ignore_ascii_case(&e)));
     }
+    let first: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users ORDER BY created_at, id LIMIT 1")
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    first.is_some_and(|(id,)| id == user_id)
+}
+
+async fn oauth_status(State(state): State<AppState>, auth: AuthUser) -> Json<Value> {
+    let cfg = oauth_config(&state).await;
+    let can_setup = cfg.is_none() && public_url().is_some() && is_admin(&state, auth.user_id).await;
+    Json(json!({ "data": {
+        "configured": cfg.is_some(),
+        "install_url": cfg.as_ref().and_then(OauthConfig::install_url),
+        "can_setup": can_setup,
+    } }))
+}
+
+/// The GitHub sign-in URL for a popup. (`scope` applies to an OAuth app; a
+/// GitHub App's access comes from its installation.)
+async fn oauth_authorize(State(state): State<AppState>, _auth: AuthUser) -> Result<Json<Value>, ApiError> {
+    let cfg = oauth_config(&state).await.ok_or_else(|| {
+        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "GITHUB_OAUTH_NOT_CONFIGURED", "Sign-in with GitHub is not configured on this server")
+    })?;
     let url = format!(
-        "https://github.com/login/oauth/authorize?client_id={}&redirect_uri={}&scope=repo&state={state}&allow_signup=true",
+        "https://github.com/login/oauth/authorize?client_id={}&redirect_uri={}&scope=repo&state={}&allow_signup=true",
         crate::cdn::percent_encode(&cfg.id),
         crate::cdn::percent_encode(&oauth_redirect(&cfg)),
+        new_state(),
     );
     Ok(Json(json!({ "data": { "url": url } })))
 }
@@ -121,30 +213,45 @@ struct OauthCallback {
     state: Option<String>,
 }
 
-/// GitHub redirects the popup here. The token goes to the page that opened
-/// the popup and stays in that browser, like a pasted token.
-async fn oauth_callback(Query(q): Query<OauthCallback>) -> Response {
-    fn js<T: serde::Serialize>(v: &T) -> String {
-        serde_json::to_string(v).unwrap_or_else(|_| "null".into())
-    }
-    let page = |token: Option<&str>, login: Option<&str>, message: &str| {
+fn js<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "null".into())
+}
+
+/// Tokens from GitHub's token endpoint: (access, refresh, expires_at ms).
+fn token_set(v: &Value) -> Option<(String, Option<String>, Option<i64>)> {
+    let access = v["access_token"].as_str()?.to_string();
+    let refresh = v["refresh_token"].as_str().map(str::to_string);
+    let expires = v["expires_in"].as_i64().map(|s| chrono::Utc::now().timestamp_millis() + s * 1000);
+    Some((access, refresh, expires))
+}
+
+/// GitHub redirects the popup here. The tokens go to the page that opened
+/// the popup and stay in that browser, like a pasted token.
+async fn oauth_callback(State(state): State<AppState>, Query(q): Query<OauthCallback>) -> Response {
+    let page = |tokens: Option<&(String, Option<String>, Option<i64>)>, login: Option<&str>, message: &str| {
+        let (t, r, e) = match tokens {
+            Some((t, r, e)) => (Some(t.as_str()), r.as_deref(), *e),
+            None => (None, None, None),
+        };
         Html(format!(
             "<!doctype html><meta charset=utf-8><title>GitHub</title><p id=m></p><script>\
-             var t={},l={},m={};document.getElementById('m').textContent=m;\
-             if(t){{try{{localStorage.setItem('thotex_github_token',t);localStorage.setItem('thotex_github_login',l||'')}}catch(e){{}}}}\
+             var t={},r={},e={},l={},m={};document.getElementById('m').textContent=m;\
+             if(t){{try{{localStorage.setItem('thotex_github_token',t);localStorage.setItem('thotex_github_login',l||'');\
+             if(r){{localStorage.setItem('thotex_github_refresh',r)}}else{{localStorage.removeItem('thotex_github_refresh')}}\
+             if(e){{localStorage.setItem('thotex_github_expires',String(e))}}else{{localStorage.removeItem('thotex_github_expires')}}}}catch(x){{}}}}\
              if(window.opener){{window.opener.postMessage({{type:'thotex-github',ok:!!t}},location.origin);setTimeout(function(){{window.close()}},300)}}\
+             else if(t){{location.replace('/projects')}}\
              </script>",
-            js(&token),
+            js(&t),
+            js(&r),
+            js(&e),
             js(&login),
             js(&message)
         ))
         .into_response()
     };
-    let Some(cfg) = oauth_config() else { return page(None, None, "Sign-in with GitHub is not configured.") };
-    let valid = q.state.as_deref().is_some_and(|s| {
-        let mut map = oauth_states().lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(s).is_some_and(|t| t.elapsed() < OAUTH_STATE_TTL)
-    });
+    let Some(cfg) = oauth_config(&state).await else { return page(None, None, "Sign-in with GitHub is not configured.") };
+    let valid = take_state(q.state.as_deref());
     let (Some(code), true) = (q.code.as_deref(), valid) else {
         return page(None, None, "GitHub sign-in failed. Close this window and try again.");
     };
@@ -159,17 +266,17 @@ async fn oauth_callback(Query(q): Query<OauthCallback>) -> Response {
         ])
         .send()
         .await;
-    let token = match resp {
-        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().and_then(|v| v["access_token"].as_str().map(str::to_string)),
+    let tokens = match resp {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().as_ref().and_then(token_set),
         _ => None,
     };
-    let Some(token) = token else {
+    let Some(tokens) = tokens else {
         return page(None, None, "GitHub refused the sign-in. Close this window and try again.");
     };
     // The account name, to show who is connected.
     let login = match http()
         .get(format!("{}/user", api_base()))
-        .bearer_auth(&token)
+        .bearer_auth(&tokens.0)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -177,7 +284,134 @@ async fn oauth_callback(Query(q): Query<OauthCallback>) -> Response {
         Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().and_then(|v| v["login"].as_str().map(str::to_string)),
         _ => None,
     };
-    page(Some(&token), login.as_deref(), "Connected to GitHub. You can close this window.")
+    page(Some(&tokens), login.as_deref(), "Connected to GitHub. You can close this window.")
+}
+
+#[derive(Deserialize)]
+struct RefreshBody {
+    refresh_token: String,
+}
+
+/// A GitHub App's user token lasts 8 hours; the browser trades its refresh
+/// token for a new pair here (the client secret stays on the server).
+async fn oauth_refresh(State(state): State<AppState>, _auth: AuthUser, Json(body): Json<RefreshBody>) -> Result<Json<Value>, ApiError> {
+    let cfg = oauth_config(&state).await.ok_or_else(|| {
+        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "GITHUB_OAUTH_NOT_CONFIGURED", "Sign-in with GitHub is not configured on this server")
+    })?;
+    if body.refresh_token.is_empty() || body.refresh_token.len() > 512 {
+        return Err(ApiError::bad_request("INVALID_REFRESH_TOKEN", "invalid refresh token"));
+    }
+    let resp = http()
+        .post("https://github.com/login/oauth/access_token")
+        .header("Accept", "application/json")
+        .form(&[
+            ("client_id", cfg.id.as_str()),
+            ("client_secret", cfg.secret.as_str()),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", body.refresh_token.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|_| ApiError::new(StatusCode::FAILED_DEPENDENCY, "GITHUB_UNREACHABLE", "GitHub could not be reached"))?;
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    let (token, refresh, expires) =
+        token_set(&v).ok_or_else(|| ApiError::forbidden("GITHUB_AUTH_FAILED", "GitHub refused to renew the sign-in; connect again"))?;
+    Ok(Json(json!({ "data": { "token": token, "refresh_token": refresh, "expires_at": expires } })))
+}
+
+/// "Set up GitHub": the manifest the browser posts to GitHub, which creates
+/// a GitHub App for this server in one click.
+async fn app_manifest(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Value>, ApiError> {
+    if oauth_config(&state).await.is_some() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "GITHUB_APP_EXISTS", "GitHub is already set up on this server"));
+    }
+    if !is_admin(&state, auth.user_id).await {
+        return Err(ApiError::forbidden("NOT_ADMIN", "only the server's administrator can set up GitHub"));
+    }
+    let base = public_url().ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "PUBLIC_URL_MISSING", "THOTEX_PUBLIC_URL is not set"))?;
+    let host = base.split("://").nth(1).unwrap_or(&base).split([':', '/']).next().unwrap_or("server");
+    // GitHub App names are unique on GitHub and at most 34 characters; the
+    // form lets the administrator change it.
+    let name: String = format!("ThoTeX {host}").chars().take(34).collect();
+    let manifest = json!({
+        "name": name,
+        "url": base,
+        "hook_attributes": { "url": format!("{base}/api/v1/github/app/webhook"), "active": false },
+        "redirect_url": format!("{base}/api/v1/github/app/created"),
+        "callback_urls": [format!("{base}/api/v1/github/oauth/callback")],
+        "setup_url": format!("{base}/api/v1/github/app/installed"),
+        "setup_on_update": true,
+        "public": true,
+        "request_oauth_on_install": false,
+        "default_permissions": { "contents": "write", "metadata": "read", "administration": "write" },
+        "default_events": [],
+    });
+    Ok(Json(json!({ "data": {
+        "action": format!("https://github.com/settings/apps/new?state={}", new_state()),
+        "manifest": manifest.to_string(),
+    } })))
+}
+
+/// GitHub sends the administrator back here after creating the app; the
+/// code is traded for the app's credentials, then the app is installed.
+async fn app_created(State(state): State<AppState>, Query(q): Query<OauthCallback>) -> Response {
+    let fail = |m: &str| Html(format!("<!doctype html><meta charset=utf-8><title>GitHub</title><p>{}</p>", html_escape(m))).into_response();
+    let (Some(code), true) = (q.code.as_deref(), take_state(q.state.as_deref())) else {
+        return fail("GitHub setup failed or expired. Start again from ThoTeX.");
+    };
+    if !code.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return fail("GitHub setup failed. Start again from ThoTeX.");
+    }
+    let resp = http()
+        .post(format!("{}/app-manifests/{code}/conversions", api_base()))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await;
+    let app: Option<Value> = match resp {
+        Ok(r) if r.status().is_success() => r.json().await.ok(),
+        _ => None,
+    };
+    let Some(app) = app.filter(|a| a["client_id"].is_string() && a["client_secret"].is_string() && a["slug"].is_string()) else {
+        return fail("GitHub did not hand over the app. Start again from ThoTeX.");
+    };
+    let stored = json!({
+        "app_id": app["id"],
+        "slug": app["slug"],
+        "client_id": app["client_id"],
+        "client_secret": app["client_secret"],
+        "webhook_secret": app["webhook_secret"],
+        "pem": app["pem"],
+        "html_url": app["html_url"],
+    });
+    let saved = sqlx::query(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES ('github_app', $1, now())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+    )
+    .bind(&stored)
+    .execute(&state.pool)
+    .await;
+    if saved.is_err() {
+        return fail("The GitHub App was created but could not be saved. Delete it on GitHub and start again.");
+    }
+    *app_cache().lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let slug = app["slug"].as_str().unwrap_or_default();
+    println!("github: app {slug} created");
+    Redirect::to(&format!("https://github.com/apps/{slug}/installations/new")).into_response()
+}
+
+/// After an install or a change of repositories: tell the opener (the
+/// GitHub panel refreshes its list) or go back to the projects.
+async fn app_installed() -> Response {
+    Html(
+        "<!doctype html><meta charset=utf-8><title>GitHub</title><p>Done. You can close this window.</p><script>\
+         if(window.opener){window.opener.postMessage({type:'thotex-github-installed'},location.origin);setTimeout(function(){window.close()},300)}\
+         else{location.replace('/projects')}</script>",
+    )
+    .into_response()
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 // ---- GitHub client ----
@@ -220,7 +454,7 @@ fn token_from(headers: &HeaderMap) -> Result<Gh, ApiError> {
 fn gh_error(status: u16, body: &Value, remaining: Option<&str>) -> ApiError {
     let msg = body["message"].as_str().unwrap_or("unexpected response").to_string();
     match status {
-        401 => ApiError::forbidden("GITHUB_AUTH_FAILED", "GitHub rejected the access token"),
+        401 => ApiError::forbidden("GITHUB_AUTH_FAILED", "GitHub rejected the sign-in; connect GitHub again"),
         403 | 429 if remaining == Some("0") || status == 429 => ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "GITHUB_RATE_LIMITED",

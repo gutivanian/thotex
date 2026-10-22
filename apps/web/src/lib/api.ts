@@ -573,13 +573,17 @@ export function getGithubToken(): string | null {
 }
 
 const GH_LOGIN_KEY = 'thotex_github_login';
+const GH_REFRESH_KEY = 'thotex_github_refresh';
+const GH_EXPIRES_KEY = 'thotex_github_expires';
 
 export function setGithubToken(token: string | null): void {
 	try {
 		if (token) localStorage.setItem(GH_TOKEN_KEY, token);
 		else localStorage.removeItem(GH_TOKEN_KEY);
-		// A pasted token or a disconnect: the signed-in account name no longer applies.
+		// A pasted token or a disconnect: the sign-in details no longer apply.
 		localStorage.removeItem(GH_LOGIN_KEY);
+		localStorage.removeItem(GH_REFRESH_KEY);
+		localStorage.removeItem(GH_EXPIRES_KEY);
 	} catch {
 		/* storage unavailable */
 	}
@@ -594,25 +598,79 @@ export function getGithubLogin(): string | null {
 	}
 }
 
-export async function githubOauthStatus(): Promise<{ configured: boolean }> {
+export interface GithubOauthStatus {
+	configured: boolean;
+	/** Where users pick the repositories the GitHub App may use. */
+	install_url: string | null;
+	/** This user may create the server's GitHub App. */
+	can_setup: boolean;
+}
+
+export async function githubOauthStatus(): Promise<GithubOauthStatus> {
 	return request('/api/v1/github/oauth/status');
+}
+
+/** "Set up GitHub": the manifest form that creates the server's GitHub App. */
+export async function githubAppManifest(): Promise<{ action: string; manifest: string }> {
+	return request('/api/v1/github/app/manifest', { method: 'POST' });
 }
 
 export async function githubOauthUrl(): Promise<{ url: string }> {
 	return request('/api/v1/github/oauth/authorize');
 }
 
-function ghHeaders(): Record<string, string> {
-	const t = getGithubToken();
+let ghRefreshing: Promise<void> | null = null;
+
+/** A signed-in GitHub App token lasts 8 hours: renew it shortly before. */
+async function freshGithubToken(): Promise<string | null> {
+	let expires = 0;
+	let refresh: string | null = null;
+	try {
+		expires = Number(localStorage.getItem(GH_EXPIRES_KEY) ?? 0);
+		refresh = localStorage.getItem(GH_REFRESH_KEY);
+	} catch {
+		/* storage unavailable */
+	}
+	if (refresh && expires && Date.now() > expires - 5 * 60_000) {
+		ghRefreshing ??= request<{ token: string; refresh_token: string | null; expires_at: number | null }>('/api/v1/github/oauth/refresh', {
+			method: 'POST',
+			body: { refresh_token: refresh }
+		})
+			.then((r) => {
+				try {
+					localStorage.setItem(GH_TOKEN_KEY, r.token);
+					if (r.refresh_token) localStorage.setItem(GH_REFRESH_KEY, r.refresh_token);
+					if (r.expires_at) localStorage.setItem(GH_EXPIRES_KEY, String(r.expires_at));
+				} catch {
+					/* storage unavailable */
+				}
+			})
+			// Refused: stop renewing; GitHub's answer then asks to connect again.
+			.catch(() => {
+				try {
+					localStorage.removeItem(GH_REFRESH_KEY);
+					localStorage.removeItem(GH_EXPIRES_KEY);
+				} catch {
+					/* storage unavailable */
+				}
+			})
+			.finally(() => (ghRefreshing = null));
+		await ghRefreshing;
+	}
+	return getGithubToken();
+}
+
+async function ghHeaders(): Promise<Record<string, string>> {
+	const t = await freshGithubToken();
 	return t ? { 'X-GitHub-Token': t } : {};
 }
 
 export async function githubRepos(): Promise<{ login: string; repos: GithubRepo[] }> {
-	return request('/api/v1/github/repos', { headers: ghHeaders() });
+	return request('/api/v1/github/repos', { headers: await ghHeaders() });
 }
 
 export async function githubStatus(projectId: string): Promise<GithubStatus> {
-	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github`, { headers: ghHeaders() });
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github`, { headers: await ghHeaders() });
 }
 
 export async function githubLink(
@@ -622,7 +680,7 @@ export async function githubLink(
 	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github`, {
 		method: 'POST',
 		body,
-		headers: ghHeaders()
+		headers: await ghHeaders()
 	});
 }
 
@@ -637,14 +695,14 @@ export async function githubPush(
 	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/push`, {
 		method: 'POST',
 		body: { message },
-		headers: ghHeaders()
+		headers: await ghHeaders()
 	});
 }
 
 export async function githubPull(projectId: string): Promise<PullResult> {
 	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/pull`, {
 		method: 'POST',
-		headers: ghHeaders()
+		headers: await ghHeaders()
 	});
 }
 
@@ -653,7 +711,7 @@ export async function githubImport(body: {
 	branch?: string;
 	name?: string;
 }): Promise<ImportResult & { repo: string; branch: string }> {
-	return request('/api/v1/projects/import/github', { method: 'POST', body, headers: ghHeaders() });
+	return request('/api/v1/projects/import/github', { method: 'POST', body, headers: await ghHeaders() });
 }
 
 // ---- Tracked changes ----
