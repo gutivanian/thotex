@@ -214,7 +214,7 @@ Energy and mass are
 		margin-left: var(--space-6);
 	}
 	.links a {
-		color: var(--c-secondary-text);
+		color: var(--text-2);
 		text-decoration: none;
 		font-weight: 500;
 	}
@@ -238,6 +238,10 @@ Energy and mass are
 	}
 
 	/* ---- hero ---- */
+	:global(body) {
+		/* Neutral secondary text (the palette's secondary is a hue). */
+		--text-2: color-mix(in oklch, var(--c-fg) 72%, var(--c-bg));
+	}
 	main {
 		max-width: 1160px;
 		margin: 0 auto;
@@ -267,7 +271,7 @@ Energy and mass are
 	.lede {
 		margin: var(--space-4) 0 0;
 		max-width: 46ch;
-		color: var(--c-secondary-text);
+		color: var(--text-2);
 		font-size: 17px;
 		line-height: 1.6;
 	}
@@ -288,7 +292,7 @@ Energy and mass are
 		gap: var(--space-2) var(--space-4);
 		margin: var(--space-5) 0 0;
 		padding: 0;
-		color: var(--c-secondary-text);
+		color: var(--text-2);
 		font-size: 14px;
 	}
 	.ticks li {
@@ -303,7 +307,7 @@ Energy and mass are
 	/* the illustration */
 	.shot {
 		position: relative;
-		padding-bottom: 72px;
+		padding-bottom: 120px;
 	}
 	.win {
 		position: relative;
@@ -368,7 +372,7 @@ Energy and mass are
 		position: absolute;
 		right: 4%;
 		bottom: 0;
-		width: min(58%, 260px);
+		width: min(48%, 260px);
 		aspect-ratio: 1 / 1.1;
 		padding: 18px 18px;
 		border-radius: 6px;
@@ -447,7 +451,7 @@ Energy and mass are
 	.feature p,
 	.steps p {
 		margin: 0;
-		color: var(--c-secondary-text);
+		color: var(--text-2);
 		line-height: 1.55;
 	}
 
@@ -546,11 +550,17 @@ Energy and mass are
 		main {
 			padding: 0 var(--space-8);
 		}
+		.shot {
+			padding-bottom: 72px;
+		}
+		.page {
+			width: min(58%, 260px);
+		}
 		.hero {
 			grid-template-columns: 1.05fr 1fr;
 			align-items: center;
-			padding: var(--space-12) 0;
-			min-height: min(78vh, 720px);
+			padding: var(--space-12) 0 var(--space-8);
+			min-height: min(64vh, 620px);
 		}
 		.grid {
 			grid-template-columns: repeat(4, 1fr);

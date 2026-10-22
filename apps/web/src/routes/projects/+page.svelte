@@ -535,13 +535,13 @@
 		{:else}
 			<div class="table" role="table" aria-label="Projects">
 				<div class="tr th" role="row">
-					<button class="sort" role="columnheader" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} onclick={() => toggleSort('name')}>
-						Title {#if sortKey === 'name'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}
-					</button>
+					<span class="sort" role="columnheader" aria-sort={sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+						<button class="sort-btn" onclick={() => toggleSort('name')}>Title {#if sortKey === 'name'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}</button>
+					</span>
 					<span class="sort owner-col" role="columnheader">Owner</span>
-					<button class="sort right" role="columnheader" aria-sort={sortKey === 'updated_at' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} onclick={() => toggleSort('updated_at')}>
-						Last modified {#if sortKey === 'updated_at'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}
-					</button>
+					<span class="sort right" role="columnheader" aria-sort={sortKey === 'updated_at' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+						<button class="sort-btn" onclick={() => toggleSort('updated_at')}>Last modified {#if sortKey === 'updated_at'}<Icon name={sortDir === 'asc' ? 'sort-asc' : 'sort-desc'} size={13} />{/if}</button>
+					</span>
 					<span></span>
 				</div>
 				{#each visible as p (p.id)}
@@ -1052,6 +1052,19 @@
 	}
 	.confirm {
 		margin: 0;
+	}
+	.sort-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 0;
+		border: none;
+		background: none;
+		color: inherit;
+		font: inherit;
+		letter-spacing: inherit;
+		text-transform: inherit;
+		cursor: pointer;
 	}
 	.sort {
 		display: inline-flex;
