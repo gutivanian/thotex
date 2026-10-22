@@ -336,7 +336,22 @@ async fn ready(State(state): State<AppState>) -> (StatusCode, Json<serde_json::V
 /// Build the pool from `DATABASE_URL`, falling back to the operator-managed
 /// `/home/hatch/.config/thotex/pg.env` (mode 600, never committed).
 async fn build_pool() -> Result<PgPool, String> {
-    let pool_options = PgPoolOptions::new().max_connections(5);
+    let pool_options = PgPoolOptions::new()
+        // The UI fires several requests at once; each holds a connection.
+        .max_connections(16)
+        .min_connections(2)
+        // A ping on every acquire costs a round trip to the database (about
+        // 300 ms to the remote one on the dev VM, doubling every query). Only
+        // connections idle long enough to have been dropped are checked.
+        .test_before_acquire(false)
+        .before_acquire(|conn, meta| {
+            Box::pin(async move {
+                if meta.idle_for > std::time::Duration::from_secs(30) {
+                    sqlx::Connection::ping(conn).await?;
+                }
+                Ok(true)
+            })
+        });
 
     if let Ok(url) = std::env::var("DATABASE_URL") {
         if !url.trim().is_empty() {

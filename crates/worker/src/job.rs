@@ -418,19 +418,33 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         hasher.update(b"\x00");
     }
     let source_hash = hex::encode(hasher.finalize());
-    // Only PREPARING moves on: a cancel that arrived meanwhile
-    // (CANCEL_REQUESTED) must not be overwritten, or the build would run to
-    // its timeout; it is honored just below, before the compiler starts.
-    sqlx::query(
-        "UPDATE builds SET source_hash = $1,
+    // Whether the previous outputs are reused (recorded with the status, so
+    // it is set by the time the build is terminal).
+    let reused_aux = tokio::fs::metadata(out_dir.join(format!("{stem}.aux"))).await.is_ok();
+    // One round trip: only PREPARING moves on — a cancel that arrived
+    // meanwhile (CANCEL_REQUESTED) must not be overwritten — and the status
+    // that comes back tells whether to stop before the compiler starts.
+    let (status,): (String,) = sqlx::query_as(
+        "UPDATE builds SET source_hash = $1, cached = $3,
              status = CASE WHEN status = 'PREPARING' THEN 'RUNNING' ELSE status END
-         WHERE id = $2",
+         WHERE id = $2
+         RETURNING status",
     )
-        .bind(&source_hash)
-        .bind(job.id)
-        .execute(pool)
-        .await
-        .map_err(|e| format!("mark RUNNING: {e}"))?;
+    .bind(&source_hash)
+    .bind(job.id)
+    .bind(cache_note == "reused" && reused_aux)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("mark RUNNING: {e}"))?;
+    if status == "CANCEL_REQUESTED" {
+        if main_compile {
+            ws.release(false).await;
+        }
+        return finish_cancelled(pool, job.id, "cancelled before compilation started".to_string()).await;
+    }
+
+    // A new project cache starts from the worker's warm font caches.
+    seed_font_caches(config, &job_dir).await;
 
     // --- Privilege drop: hand the job dir to the unprivileged compiler user. ---
     // Without bubblewrap every job would see the others' directories, so each
@@ -447,17 +461,6 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         }
     }
     let drop_privs = drop;
-
-    // A cancel that arrived during PREPARING is honored before spawning.
-    if is_cancel_requested(pool, job.id).await? {
-        if main_compile { ws.release(false).await; }
-        return finish_cancelled(
-            pool,
-            job.id,
-            "cancelled before compilation started".to_string(),
-        )
-        .await;
-    }
 
     // --- Spawn the compiler: explicit argv, no shell, own process group. ---
     // Like latexmk, rerun (up to MAX_PASSES, within one overall time budget)
@@ -495,16 +498,6 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
     let dvi = job.kind == Kind::Preview && job.svg;
     for ext in ["pdf", "synctex.gz", "xdv", "dvi", "svg"] {
         let _ = tokio::fs::remove_file(out_dir.join(format!("{stem}.{ext}"))).await;
-    }
-    let reused_aux = tokio::fs::metadata(out_dir.join(format!("{stem}.aux"))).await.is_ok();
-    // Recorded before compiling, so it is set by the time the build is terminal.
-    if let Err(e) = sqlx::query("UPDATE builds SET cached = $2 WHERE id = $1")
-        .bind(job.id)
-        .bind(cache_note == "reused" && reused_aux)
-        .execute(pool)
-        .await
-    {
-        eprintln!("build {}: record cache use: {e}", job.id);
     }
     let mut pass = 1u32;
     let mut bib_ran = false;
@@ -647,6 +640,86 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         let _ = tokio::fs::remove_dir_all(&old_dir).await;
     }
     result
+}
+
+/// Warm font caches (fontconfig for XeLaTeX, luaotfload for LuaLaTeX). A new
+/// project would otherwise rebuild them on its first compile, about a minute
+/// on the dev VM. Built by the worker itself from a fixed document (never
+/// from a user's compile, whose caches a document could tamper with).
+fn template_dir(config: &WorkerConfig) -> PathBuf {
+    PathBuf::from(&config.work_root).join("font-template")
+}
+
+/// Build the warm caches once (kept across restarts); run in the background.
+pub async fn warm_font_template(config: WorkerConfig) {
+    let template = template_dir(&config);
+    if tokio::fs::metadata(template.join("ready")).await.is_ok() {
+        return;
+    }
+    let dir = PathBuf::from(&config.work_root).join("font-template-build");
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    for d in [dir.join("fcache"), dir.join("texmfvar")] {
+        if let Err(e) = tokio::fs::create_dir_all(&d).await {
+            eprintln!("font template: mkdir: {e}");
+            return;
+        }
+    }
+    let doc = "\\documentclass{article}\\usepackage{fontspec}\\setmainfont{Latin Modern Roman}\\begin{document}warm\\end{document}\n";
+    if let Err(e) = tokio::fs::write(dir.join("warm.tex"), doc).await {
+        eprintln!("font template: write: {e}");
+        return;
+    }
+    let drop = match config.priv_drop {
+        Some((uid, gid)) => prepare_unprivileged(&dir, uid, gid).await.ok().map(|_| (uid, gid)),
+        None => None,
+    };
+    let started = std::time::Instant::now();
+    for engine in ["xelatex", "lualatex"] {
+        let bin = Path::new(&config.xelatex).with_file_name(engine);
+        if !bin.exists() {
+            continue;
+        }
+        let args: Vec<OsString> = vec!["-interaction=nonstopmode".into(), "-halt-on-error".into(), "warm.tex".into()];
+        let Ok(mut child) = spawn_tool(&config, &bin.to_string_lossy(), &args, &dir, &dir, drop, &[]) else { continue };
+        let (o, e) = (child.stdout.take(), child.stderr.take());
+        let readers = (tokio::spawn(read_capped(o)), tokio::spawn(read_capped(e)));
+        if tokio::time::timeout(Duration::from_secs(900), child.wait()).await.is_err() {
+            kill_group(&child);
+            let _ = child.wait().await;
+        }
+        let _ = (readers.0.await, readers.1.await);
+    }
+    let _ = tokio::fs::remove_dir_all(&template).await;
+    for sub in ["fcache", "texmfvar"] {
+        if let Err(e) = copy_tree(&dir.join(sub), &template.join(sub), &|_: &Path| true).await {
+            eprintln!("font template: copy {sub}: {e}");
+            let _ = tokio::fs::remove_dir_all(&template).await;
+            return;
+        }
+    }
+    let _ = tokio::fs::write(template.join("ready"), b"").await;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    println!("thotex-worker: font caches warmed in {:.0}s", started.elapsed().as_secs_f64());
+}
+
+/// Seed an empty project cache with the warm font caches.
+async fn seed_font_caches(config: &WorkerConfig, job_dir: &Path) {
+    let template = template_dir(config);
+    if tokio::fs::metadata(template.join("ready")).await.is_err() {
+        return;
+    }
+    for sub in ["fcache", "texmfvar"] {
+        let dest = job_dir.join(sub);
+        let empty = match tokio::fs::read_dir(&dest).await {
+            Ok(mut rd) => rd.next_entry().await.ok().flatten().is_none(),
+            Err(_) => true,
+        };
+        if empty {
+            if let Err(e) = copy_tree(&template.join(sub), &dest, &|_: &Path| true).await {
+                eprintln!("seed font caches: {e}");
+            }
+        }
+    }
 }
 
 /// Remove `<stem>.*` from the output directory.
@@ -1042,29 +1115,31 @@ async fn validate_success(
         }
     }
 
-    // Best-effort CDN upload: a failed upload never fails the build; the
-    // local artifact remains the fallback served by the API.
-    let artifact_url: Option<String> = match crate::cloudinary::CloudinaryConfig::from_env() {
-        Some(cfg) => {
-            let public_id = format!("thotex/{}", job.id);
-            match crate::cloudinary::upload_pdf(&cfg, &dest, &public_id).await {
-                Ok(reference) => {
-                    println!("build {}: uploaded to CDN (private)", job.id);
-                    Some(reference)
-                }
-                Err(e) => {
-                    eprintln!(
-                        "build {}: CDN upload failed (local fallback kept): {e}",
-                        job.id
-                    );
-                    None
-                }
-            }
-        }
-        None => None,
-    };
+    mark_succeeded(config, pool, job.id, &dest, None, &log).await?;
 
-    mark_succeeded(config, pool, job.id, &dest, artifact_url.as_deref(), &log).await
+    // Best-effort CDN copy, after the build is already SUCCEEDED: the API
+    // serves the local file first, so nobody waits for the upload. A failed
+    // upload never fails the build.
+    if let Some(cfg) = crate::cloudinary::CloudinaryConfig::from_env() {
+        let (pool, build_id, dest) = (pool.clone(), job.id, dest.clone());
+        tokio::spawn(async move {
+            match crate::cloudinary::upload_pdf(&cfg, &dest, &format!("thotex/{build_id}")).await {
+                Ok(reference) => {
+                    let res = sqlx::query("UPDATE builds SET artifact_url = $1 WHERE id = $2 AND artifact_path IS NOT NULL")
+                        .bind(&reference)
+                        .bind(build_id)
+                        .execute(&pool)
+                        .await;
+                    match res {
+                        Ok(_) => println!("build {build_id}: uploaded to CDN (private)"),
+                        Err(e) => eprintln!("build {build_id}: record CDN copy: {e}"),
+                    }
+                }
+                Err(e) => eprintln!("build {build_id}: CDN upload failed (local copy kept): {e}"),
+            }
+        });
+    }
+    Ok(())
 }
 
 /// Build the compiler command. With `drop_privs`, the binary is executed via

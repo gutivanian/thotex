@@ -123,7 +123,26 @@ async fn main() {
         Err(e) => eprintln!("thotex-worker: startup recovery failed: {e}"),
     }
 
-    println!("thotex-worker: polling for builds (serial execution)");
+    // Warm font caches for new projects, built once in the background.
+    tokio::spawn(job::warm_font_template(config.clone()));
+
+    // Woken by NOTIFY when a build is queued (migration 011); polling every
+    // few seconds remains the fallback.
+    let mut listener = match sqlx::postgres::PgListener::connect_with(&pool).await {
+        Ok(mut l) => match l.listen("thotex_builds").await {
+            Ok(()) => Some(l),
+            Err(e) => {
+                eprintln!("thotex-worker: LISTEN failed ({e}); polling only");
+                None
+            }
+        },
+        Err(e) => {
+            eprintln!("thotex-worker: listener connection failed ({e}); polling only");
+            None
+        }
+    };
+
+    println!("thotex-worker: waiting for builds (serial execution)");
     let mut last_sweep: Option<std::time::Instant> = None;
     loop {
         match claim_job(&pool).await {
@@ -143,7 +162,18 @@ async fn main() {
                     last_sweep = Some(std::time::Instant::now());
                     gc::sweep(&pool, &config).await;
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                match listener.as_mut() {
+                    Some(l) => match tokio::time::timeout(Duration::from_secs(5), l.recv()).await {
+                        // A notification or the fallback poll interval.
+                        Ok(Ok(_)) | Err(_) => {}
+                        // Connection lost: it reconnects on the next recv.
+                        Ok(Err(e)) => {
+                            eprintln!("thotex-worker: listener: {e}");
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        }
+                    },
+                    None => tokio::time::sleep(Duration::from_secs(1)).await,
+                }
             }
             Err(e) => {
                 eprintln!("thotex-worker: claim error: {e}");
@@ -488,7 +518,20 @@ async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
 /// `/home/hatch/.config/thotex/pg.env` (mode 600, never committed).
 /// (Same pattern as the API's `build_pool`.)
 async fn build_pool() -> Result<PgPool, String> {
-    let pool_options = PgPoolOptions::new().max_connections(5);
+    let pool_options = PgPoolOptions::new()
+        .max_connections(5)
+        .min_connections(1)
+        // No ping per acquire (a round trip each to a remote database); only
+        // connections idle long enough to have been dropped are checked.
+        .test_before_acquire(false)
+        .before_acquire(|conn, meta| {
+            Box::pin(async move {
+                if meta.idle_for > Duration::from_secs(30) {
+                    sqlx::Connection::ping(conn).await?;
+                }
+                Ok(true)
+            })
+        });
 
     if let Ok(url) = std::env::var("DATABASE_URL") {
         if !url.trim().is_empty() {

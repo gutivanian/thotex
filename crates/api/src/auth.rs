@@ -46,8 +46,11 @@ impl FromRequestParts<AppState> for AuthUser {
         let token = bearer_token(&parts.headers).ok_or_else(ApiError::unauthorized)?;
 
         let token_hash = sha256_hex(token);
-        let row: Option<(Uuid,)> = sqlx::query_as(
-            "SELECT u.id
+        if let Some(user_id) = session_cache::get(&token_hash) {
+            return Ok(AuthUser { user_id });
+        }
+        let row: Option<(Uuid, chrono::DateTime<Utc>)> = sqlx::query_as(
+            "SELECT u.id, s.expires_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = $1 AND s.expires_at > now()",
@@ -58,7 +61,10 @@ impl FromRequestParts<AppState> for AuthUser {
         .map_err(ApiError::internal)?;
 
         match row {
-            Some((user_id,)) => Ok(AuthUser { user_id }),
+            Some((user_id, expires_at)) => {
+                session_cache::put(&token_hash, user_id, expires_at);
+                Ok(AuthUser { user_id })
+            }
             None => Err(ApiError::unauthorized()),
         }
     }
@@ -246,8 +252,10 @@ async fn logout(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let token = bearer_token(&headers).ok_or_else(ApiError::unauthorized)?;
+    let token_hash = sha256_hex(token);
+    session_cache::forget(&token_hash);
     let res = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-        .bind(sha256_hex(token))
+        .bind(&token_hash)
         .execute(&state.pool)
         .await
         .map_err(ApiError::internal)?;
@@ -385,4 +393,53 @@ fn is_unique_violation(e: &sqlx::Error) -> bool {
     e.as_database_error()
         .and_then(|db| db.code())
         .is_some_and(|code| code == "23505")
+}
+
+/// Validated sessions, remembered briefly so a request does not wait for a
+/// database round trip just to identify its user. An entry never outlives
+/// the session's own expiry; logout removes it at once. A session revoked
+/// directly in the database stops working within TTL.
+mod session_cache {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use chrono::{DateTime, Utc};
+    use uuid::Uuid;
+
+    const TTL: Duration = Duration::from_secs(15);
+    const MAX_ENTRIES: usize = 10_000;
+
+    struct Entry {
+        user_id: Uuid,
+        until: Instant,
+        expires_at: DateTime<Utc>,
+    }
+
+    fn map() -> &'static Mutex<HashMap<String, Entry>> {
+        static MAP: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
+        MAP.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub fn get(token_hash: &str) -> Option<Uuid> {
+        let map = map().lock().unwrap_or_else(|e| e.into_inner());
+        let e = map.get(token_hash)?;
+        (e.until > Instant::now() && e.expires_at > Utc::now()).then_some(e.user_id)
+    }
+
+    pub fn put(token_hash: &str, user_id: Uuid, expires_at: DateTime<Utc>) {
+        let mut map = map().lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_ENTRIES {
+            let now = Instant::now();
+            map.retain(|_, e| e.until > now);
+            if map.len() >= MAX_ENTRIES {
+                map.clear();
+            }
+        }
+        map.insert(token_hash.to_string(), Entry { user_id, until: Instant::now() + TTL, expires_at });
+    }
+
+    pub fn forget(token_hash: &str) {
+        map().lock().unwrap_or_else(|e| e.into_inner()).remove(token_hash);
+    }
 }

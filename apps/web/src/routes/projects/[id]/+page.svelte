@@ -499,12 +499,14 @@
 		filesLoading = true;
 		filesError = null;
 		try {
-			const [projResult, filesResult, meResult, buildsResult, membersResult] = await Promise.all([
+			const [projResult, filesResult, meResult, buildsResult, membersResult, pending] = await Promise.all([
 				getProject(projectId).then((p) => ({ ok: true as const, p })).catch((e) => ({ ok: false as const, e })),
 				listFiles(projectId),
 				getMe().catch(() => null),
 				listBuilds(projectId).catch(() => null),
-				listMembers(projectId).then((m) => m.members.length > 1).catch(() => false)
+				listMembers(projectId).then((m) => m.members.length > 1).catch(() => false),
+				// Pending suggestions show (and are reviewed) in the live document.
+				listSuggestions(projectId).catch(() => [])
 			]);
 			if (projResult.ok) {
 				projectName = projResult.p.name;
@@ -519,7 +521,6 @@
 			me = meResult;
 			void aiStatus().then((r) => (aiEnabled = r.enabled)).catch(() => (aiEnabled = false));
 			void texTools().then((t) => (tools = t)).catch(() => (tools = null));
-			void rebuildRefIndex();
 			void loadComments();
 			void pollChat();
 			loadHistory();
@@ -544,15 +545,15 @@
 			} catch {
 				suggesting = false;
 			}
-			// Pending suggestions show (and are reviewed) in the live document.
-			const pending = await listSuggestions(projectId).catch(() => []);
-			const toOpen = texFiles.includes(rootFile) ? rootFile : (texFiles[0] ?? files[0]?.path);
-			if (toOpen) await openFile(toOpen);
-			// Shared projects edit in real time, like Overleaf.
-			if ((shared || suggesting || pending.length > 0) && activePath && !binaryPaths.has(activePath)) enableCollab();
 			// Show the most recent successful PDF straight away, like reopening Overleaf.
 			const lastOk = history.find((h) => h.status === 'SUCCEEDED' && h.artifact_available !== false);
 			if (lastOk) void loadArtifact(lastOk.build_id, lastOk.root_file.replace(/\.tex$/i, '.pdf'), true);
+			const toOpen = texFiles.includes(rootFile) ? rootFile : (texFiles[0] ?? files[0]?.path);
+			if (toOpen) await openFile(toOpen);
+			// After the open, so the root file is read from its buffer, not fetched twice.
+			void rebuildRefIndex();
+			// Shared projects edit in real time, like Overleaf.
+			if ((shared || suggesting || pending.length > 0) && activePath && !binaryPaths.has(activePath)) enableCollab();
 		} catch (e) {
 			if (!sessionExpired(e)) filesError = errMsg(e);
 		} finally {
@@ -980,7 +981,7 @@
 				buildBusy = false;
 				await finishBuild(rec);
 			} else {
-				pollTimer = setInterval(() => void pollBuild(), 1500);
+				pollTimer = setInterval(() => void pollBuild(), 1000);
 			}
 		} catch (e) {
 			buildBusy = false;
@@ -989,12 +990,15 @@
 		}
 	}
 
+	let pollInFlight = false;
 	async function pollBuild() {
 		const id = currentBuildId;
 		if (!id) {
 			stopPolling();
 			return;
 		}
+		if (pollInFlight) return;
+		pollInFlight = true;
 		try {
 			const rec = await getBuild(id);
 			if (id !== currentBuildId) return; // stale response — ignore
@@ -1018,6 +1022,8 @@
 				buildBusy = false;
 				toast(`Lost contact with build ${id}: ${errMsg(e)}`, 'error');
 			}
+		} finally {
+			pollInFlight = false;
 		}
 	}
 
