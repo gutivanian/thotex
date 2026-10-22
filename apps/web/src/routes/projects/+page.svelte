@@ -449,6 +449,7 @@
 			}
 		},
 		{ label: 'Connect AI assistant (MCP)', icon: 'sparkle', onSelect: () => (showMcp = true) },
+		{ label: 'Settings', icon: 'settings', onSelect: () => goto('/settings') },
 		{ label: 'Sign out', icon: 'logout', onSelect: () => void logout() }
 	]);
 

@@ -2052,6 +2052,7 @@
 	const accountMenu: MenuItem[] = [
 		{ kind: 'heading', label: email ?? 'Signed in' },
 		{ label: 'All projects', icon: 'grid', onSelect: () => goto('/projects') },
+		{ label: 'Settings', icon: 'settings', onSelect: () => goto('/settings') },
 		{ label: 'Sign out', icon: 'logout', onSelect: () => void logout() }
 	];
 
