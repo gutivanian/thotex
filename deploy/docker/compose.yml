@@ -1,0 +1,104 @@
+# ThoTeX in containers: Postgres, API (+ SPA), compiler worker, collaboration.
+#
+#   cp deploy/docker/.env.example deploy/docker/.env   # set THOTEX_DB_PASSWORD
+#   docker compose -f deploy/docker/compose.yml up -d --build
+#   open http://localhost:8080
+#
+# The worker container is the compile sandbox: no route to the internet (the
+# backend network is internal), no capabilities beyond handing job
+# directories to `nobody`, a read-only root file system, and memory / CPU /
+# process limits. Every TeX process also gets setrlimit limits.
+
+name: thotex
+
+x-db-url: &db_url postgres://thotex:${THOTEX_DB_PASSWORD:?set THOTEX_DB_PASSWORD in .env}@db:5432/thotex
+
+services:
+  db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: thotex
+      POSTGRES_PASSWORD: ${THOTEX_DB_PASSWORD:?set THOTEX_DB_PASSWORD in .env}
+      POSTGRES_DB: thotex
+    volumes:
+      - db:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U thotex -d thotex"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: api }
+    image: thotex-api:${THOTEX_VERSION:-local}
+    environment:
+      DATABASE_URL: *db_url
+      COLLAB_UPSTREAM: collab:1234
+      THOTEX_PUBLIC_URL: ${THOTEX_PUBLIC_URL:-http://localhost:8080}
+      THOTEX_CORS_ORIGINS: ${THOTEX_PUBLIC_URL:-http://localhost:8080}
+      # Optional: AI help (any OpenAI-compatible endpoint), Mendeley, contact.
+      THOTEX_AI_BASE_URL: ${THOTEX_AI_BASE_URL:-}
+      THOTEX_AI_API_KEY: ${THOTEX_AI_API_KEY:-}
+      THOTEX_AI_MODEL: ${THOTEX_AI_MODEL:-}
+      THOTEX_MENDELEY_CLIENT_ID: ${THOTEX_MENDELEY_CLIENT_ID:-}
+      THOTEX_MENDELEY_CLIENT_SECRET: ${THOTEX_MENDELEY_CLIENT_SECRET:-}
+      THOTEX_CONTACT_EMAIL: ${THOTEX_CONTACT_EMAIL:-}
+    ports:
+      - "${THOTEX_PORT:-8080}:3000"
+    volumes:
+      - artifacts:/data/artifacts:ro
+      - git:/data/git
+    # frontend: references, AI and GitHub need the internet; backend: db, collab.
+    networks: [frontend, backend]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: worker }
+    image: thotex-worker:${THOTEX_VERSION:-local}
+    environment:
+      DATABASE_URL: *db_url
+      THOTEX_SANDBOX: ${THOTEX_SANDBOX:-container}
+      THOTEX_COMPILE_MEMORY_MB: ${THOTEX_COMPILE_MEMORY_MB:-3072}
+    volumes:
+      - work:/data/work
+      - artifacts:/data/artifacts
+    # The compiler runs untrusted LaTeX: keep this block.
+    networks: [backend]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    # chown / chmod the job directory, read it back, drop to `nobody`, stop it.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${THOTEX_WORKER_MEMORY:-4g}
+    cpus: ${THOTEX_WORKER_CPUS:-2}
+    pids_limit: 512
+    init: true
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  collab:
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: collab }
+    image: thotex-collab:${THOTEX_VERSION:-local}
+    environment:
+      DATABASE_URL: *db_url
+    networks: [backend]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+networks:
+  frontend: {}
+  backend:
+    internal: true # no route to the internet
+
+volumes:
+  db:
+  artifacts:
+  work:
+  git:

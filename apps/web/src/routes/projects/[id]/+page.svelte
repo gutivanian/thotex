@@ -2078,11 +2078,12 @@
 				class:on={collabOn}
 				disabled={!activePath}
 				aria-pressed={collabOn}
-				title={collabOn ? 'Disconnect live collaboration for this file' : 'Edit this file live with collaborators'}
+				aria-label={collabOn ? 'Stop live editing' : 'Start live editing'}
+				title={collabOn ? 'Live: everyone sees edits as they are typed. Click to stop.' : 'Edit this file together in real time'}
 				onclick={() => (collabOn ? void disableCollab() : enableCollab())}
 			>
 				<Icon name="radio" size={15} />
-				<span class="hide-sm">{collabOn ? 'Live' : 'Go live'}</span>
+				<span class="hide-sm">{collabOn ? 'Live' : 'Live editing'}</span>
 			</button>
 			<button class="btn primary share-btn" onclick={() => (showShare = true)} title="Share this project">
 				<Icon name="users" size={15} /><span class="hide-sm">Share</span>

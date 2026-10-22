@@ -65,6 +65,38 @@ pub struct WorkerConfig {
     pub sandbox_biber: bool,
     /// One-line description written into every build log.
     pub sandbox_note: String,
+    /// Resource limits of every TeX tool process (setrlimit, inherited).
+    pub limits: Limits,
+}
+
+/// Per-process limits for the TeX tools: they hold in every deployment
+/// (bubblewrap on a host, or inside a container next to its own limits).
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// Address space (RLIMIT_AS), bytes.
+    pub memory: u64,
+    /// Largest file a tool may write (RLIMIT_FSIZE), bytes.
+    pub file_size: u64,
+    /// Processes of the compiler user (RLIMIT_NPROC).
+    pub processes: u64,
+}
+
+impl Limits {
+    fn from_env() -> Self {
+        let mib = |key: &str, default: u64| {
+            std::env::var(key).ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(default) * 1024 * 1024
+        };
+        Limits {
+            memory: mib("THOTEX_COMPILE_MEMORY_MB", 3072),
+            file_size: mib("THOTEX_COMPILE_FILE_MB", 512),
+            processes: std::env::var("THOTEX_COMPILE_PROCESSES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(512),
+        }
+    }
+}
+
+/// Running inside a container (Docker / Podman)?
+fn in_container() -> bool {
+    Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists()
 }
 
 #[tokio::main]
@@ -169,27 +201,58 @@ impl WorkerConfig {
             sandbox: None,
             sandbox_biber: false,
             sandbox_note: String::new(),
+            limits: Limits::from_env(),
         };
         config.enable_sandbox();
+        config.sandbox_note.push_str(&format!(
+            "; limits: {} MiB memory, {} MiB files, {} processes",
+            config.limits.memory / 1024 / 1024,
+            config.limits.file_size / 1024 / 1024,
+            config.limits.processes
+        ));
         println!("thotex-worker: sandbox: {}", config.sandbox_note);
         config
     }
 
-    /// Use bubblewrap when it exists and can actually run the TeX tools
-    /// (as the unprivileged compiler user); otherwise keep running without it
-    /// and record why. THOTEX_SANDBOX=off disables it explicitly.
+    /// THOTEX_SANDBOX picks how compiles are isolated:
+    /// - `auto` (default): bubblewrap when it works; inside a container
+    ///   without it, the container is the sandbox;
+    /// - `bwrap`: bubblewrap or refuse to start;
+    /// - `container`: the container runtime isolates (no bubblewrap);
+    /// - `off`: none (development only).
+    /// Every mode keeps the privilege drop and the resource limits.
     fn enable_sandbox(&mut self) {
-        if std::env::var("THOTEX_SANDBOX").is_ok_and(|v| v == "off") {
-            self.sandbox_note = "none (disabled by THOTEX_SANDBOX=off)".to_string();
-            return;
+        let mode = std::env::var("THOTEX_SANDBOX").unwrap_or_else(|_| "auto".into());
+        match mode.as_str() {
+            "off" => {
+                self.sandbox_note = "none (disabled by THOTEX_SANDBOX=off)".to_string();
+                return;
+            }
+            "container" => {
+                self.sandbox_note = "container (isolated by the container runtime)".to_string();
+                return;
+            }
+            "auto" | "bwrap" => {}
+            other => {
+                eprintln!("FATAL: THOTEX_SANDBOX must be auto, bwrap, container or off (got {other:?})");
+                std::process::exit(1);
+            }
         }
+        let fallback = |this: &mut Self, why: String| {
+            if mode == "bwrap" {
+                eprintln!("FATAL: THOTEX_SANDBOX=bwrap but bubblewrap cannot run the compiler: {why}");
+                std::process::exit(1);
+            }
+            this.sandbox_note = if in_container() {
+                format!("container (bubblewrap unavailable: {why})")
+            } else {
+                format!("none ({why})")
+            };
+        };
         let tree = sandbox::tex_tree_for(&self.xelatex);
         let mut sb = match sandbox::Sandbox::locate(tree.as_deref()) {
             Ok(sb) => sb,
-            Err(e) => {
-                self.sandbox_note = format!("none ({e})");
-                return;
-            }
+            Err(e) => return fallback(self, e),
         };
         // Full isolation first; if the host refuses a private network
         // namespace, keep the filesystem isolation and share the network.
@@ -197,8 +260,7 @@ impl WorkerConfig {
         if let Err(full) = self.probe(&sb, &self.xelatex, &["-interaction=nonstopmode", "-halt-on-error", "probe.tex"], "probe.pdf") {
             sb.share_net = true;
             if let Err(e) = self.probe(&sb, &self.xelatex, &["-interaction=nonstopmode", "-halt-on-error", "probe.tex"], "probe.pdf") {
-                self.sandbox_note = format!("none (bwrap probe failed: {full}; with shared network: {e})");
-                return;
+                return fallback(self, format!("bwrap probe failed: {full}; with shared network: {e}"));
             }
             net_note = ", network not isolated";
         }

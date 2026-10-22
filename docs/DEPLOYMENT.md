@@ -1264,3 +1264,23 @@ them once with `deploy/dev/install-tex-tools.sh` (tlmgr into
 from apt, which a reboot removes. `GET /api/v1/tex/tools` shows what the API
 finds; the API reads TeX Live from `THOTEX_TEXBIN` (default
 `/home/hatch/texlive/2026/bin/x86_64-linux`).
+
+### 22.4 Two deployments, one code base (2026-10-22)
+
+ThoTeX runs either on a host (this dev VM) or in containers
+(`deploy/docker/`, see its README). The worker's `THOTEX_SANDBOX` selects
+the compile isolation:
+
+| Value | Isolation |
+|---|---|
+| `auto` (default) | bubblewrap when it works; inside a container without it, the container |
+| `bwrap` | bubblewrap, or the worker refuses to start |
+| `container` | the container (internal network, read-only root, minimal capabilities, memory / CPU / PID limits) |
+| `off` | none (development only) |
+
+Every mode keeps the drop to `nobody` and per-process setrlimit limits
+(`THOTEX_COMPILE_MEMORY_MB` default 3072, `THOTEX_COMPILE_FILE_MB` 512,
+`THOTEX_COMPILE_PROCESSES` 512). The first line of every build log names the
+sandbox and the limits. The API reads TeX Live from `THOTEX_TEXBIN` and
+`THOTEX_TEXMF` (colon-separated trees; defaults cover an install-tl tree and
+the Debian packaged layout).

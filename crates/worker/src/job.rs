@@ -662,7 +662,14 @@ async fn copy_regular(from: &Path, to: &Path) -> Result<u64, String> {
     if !meta.file_type().is_file() {
         return Err(format!("{} is not a regular file", from.display()));
     }
-    tokio::fs::copy(from, to).await.map_err(|e| format!("copy {}: {e}", from.display()))
+    let n = tokio::fs::copy(from, to).await.map_err(|e| format!("copy {}: {e}", from.display()))?;
+    // Compile outputs are private to the compiler user; the copy is readable
+    // by the API, which may run as another (non-root) user.
+    use std::os::unix::fs::PermissionsExt as _;
+    tokio::fs::set_permissions(to, std::fs::Permissions::from_mode(0o644))
+        .await
+        .map_err(|e| format!("chmod {}: {e}", to.display()))?;
+    Ok(n)
 }
 
 /// Copy a directory tree (regular files and folders only), within the export
@@ -1135,6 +1142,27 @@ fn spawn_tool(
     // After env_clear(): TeX Live's fonts by name for fontspec.
     if let Some(conf) = &config.fontconfig_file {
         std_cmd.env("FONTCONFIG_FILE", conf);
+    }
+    // Memory, file size and process limits, inherited by the sandbox, the
+    // privilege drop and every TeX process (a runaway document fails alone
+    // instead of starving the host).
+    let limits = config.limits;
+    // SAFETY: the closure runs in the forked child before exec and only
+    // calls setrlimit, which is async-signal-safe.
+    unsafe {
+        std_cmd.pre_exec(move || {
+            for (resource, value) in [
+                (libc::RLIMIT_AS, limits.memory),
+                (libc::RLIMIT_FSIZE, limits.file_size),
+                (libc::RLIMIT_NPROC, limits.processes),
+            ] {
+                let lim = libc::rlimit { rlim_cur: value as libc::rlim_t, rlim_max: value as libc::rlim_t };
+                if libc::setrlimit(resource, &lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
     }
 
     tokio::process::Command::from(std_cmd)

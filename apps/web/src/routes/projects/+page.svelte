@@ -176,13 +176,34 @@
 				: String(e);
 	}
 
+	/** The last list, shown at once on return; per tab, so nothing outlives the session. */
+	const cacheKey = `thotex_projects_${email ?? ''}`;
+
 	async function load() {
-		loading = true;
 		error = null;
+		if (projects.length === 0) {
+			try {
+				const cached = JSON.parse(sessionStorage.getItem(cacheKey) ?? 'null');
+				if (cached) {
+					projects = cached.projects ?? [];
+					tags = cached.tags ?? [];
+				}
+			} catch {
+				/* storage unavailable */
+			}
+		}
+		loading = projects.length === 0;
 		try {
-			projects = await listProjects();
-			me = await getMe().catch(() => null);
-			tags = await listTags().catch(() => []);
+			// In parallel: one round trip instead of three.
+			const [p, m, t] = await Promise.all([listProjects(), getMe().catch(() => null), listTags().catch(() => [])]);
+			projects = p;
+			me = m;
+			tags = t;
+			try {
+				sessionStorage.setItem(cacheKey, JSON.stringify({ projects: p, tags: t }));
+			} catch {
+				/* storage unavailable */
+			}
 		} catch (e) {
 			if (!sessionExpired(e)) error = errMsg(e);
 		} finally {
@@ -219,6 +240,11 @@
 	}
 
 	async function logout() {
+		try {
+			sessionStorage.removeItem(cacheKey);
+		} catch {
+			/* storage unavailable */
+		}
 		await apiLogout();
 		clearSession();
 		goto('/login');
@@ -546,14 +572,19 @@
 				</div>
 				{#each visible as p (p.id)}
 					<div class="tr row" role="row">
-						<a class="title" role="cell" href={`/projects/${encodeURIComponent(p.id)}`}>
-							<Icon name={p.role && p.role !== 'owner' ? 'users' : 'file-text'} class="ficon" />
-							<span class="pname">{p.name}</span>
-							{#if p.role === 'viewer'}<span class="pill muted">view only</span>{/if}
-							{#each tags.filter((t) => (p.tags ?? []).includes(t.id)) as t (t.id)}
-								<span class="tag-chip" style:--tc={t.color || 'var(--c-muted)'}>{t.name}</span>
-							{/each}
-						</a>
+						<span class="cell-title" role="cell">
+							<a class="title" href={`/projects/${encodeURIComponent(p.id)}`}>
+								<Icon name={p.role && p.role !== 'owner' ? 'users' : 'file-text'} class="ficon" />
+								<span class="pmain">
+									<span class="pname">{p.name}</span>
+									<span class="psub">{created(p)}</span>
+								</span>
+								{#if p.role === 'viewer'}<span class="pill muted">view only</span>{/if}
+								{#each tags.filter((t) => (p.tags ?? []).includes(t.id)) as t (t.id)}
+									<span class="tag-chip" style:--tc={t.color || 'var(--c-muted)'}>{t.name}</span>
+								{/each}
+							</a>
+						</span>
 						<span class="owner owner-col" role="cell">{owner(p)}</span>
 						<span class="date" role="cell">{created(p)}</span>
 						<span class="actions" role="cell">
@@ -1024,7 +1055,13 @@
 	.tr.row:hover .title {
 		color: var(--c-primary-text);
 	}
+	.cell-title {
+		display: flex;
+		align-self: stretch;
+		min-width: 0;
+	}
 	.title {
+		flex: 1;
 		color: inherit;
 		text-decoration: none;
 		align-self: stretch;
@@ -1032,6 +1069,18 @@
 	.pname {
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	.pmain {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		overflow: hidden;
+	}
+	.psub {
+		display: none;
+		font-size: 12px;
+		font-weight: 400;
+		color: var(--c-muted);
 	}
 	.owner {
 		font-size: 13px;
@@ -1054,6 +1103,10 @@
 		margin: 0;
 	}
 	.sort-btn {
+		/* Fills the header cell, so a click anywhere in it sorts. */
+		flex: 1;
+		justify-content: inherit;
+		min-height: 32px;
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
@@ -1206,6 +1259,17 @@
 		}
 		.tr {
 			grid-template-columns: minmax(0, 1fr) auto 44px;
+		}
+		/* Rows: name over date, the whole row opens the project. */
+		.tr.row {
+			grid-template-columns: minmax(0, 1fr) 44px;
+			min-height: 60px;
+		}
+		.tr.row .date {
+			display: none;
+		}
+		.psub {
+			display: block;
 		}
 		.chips {
 			display: flex;

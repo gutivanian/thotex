@@ -79,6 +79,26 @@ fn tex_year_dir() -> Option<PathBuf> {
     texbin().parent()?.parent().map(FsPath::to_path_buf)
 }
 
+/// TEXMF trees to read ls-R and fonts from: `THOTEX_TEXMF` (colon-separated),
+/// else a TeX Live install next to the bin directory, else the Debian / Ubuntu
+/// packaged layout (container images).
+fn texmf_roots() -> Vec<PathBuf> {
+    if let Ok(list) = std::env::var("THOTEX_TEXMF") {
+        return list.split(':').filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+    }
+    let mut roots = Vec::new();
+    if let Some(year) = tex_year_dir() {
+        roots.push(year.join("texmf-dist"));
+        if let Some(root) = year.parent() {
+            roots.push(root.join("texmf-local"));
+        }
+    }
+    for p in ["/usr/share/texlive/texmf-dist", "/usr/share/texmf", "/usr/local/share/texmf"] {
+        roots.push(PathBuf::from(p));
+    }
+    roots.into_iter().filter(|p| p.is_dir()).collect()
+}
+
 async fn tools(_auth: AuthUser) -> Json<Value> {
     let inst = installed().await;
     let has = |n: &str| tool_path(n).is_some();
@@ -119,14 +139,7 @@ async fn installed() -> Arc<Installed> {
 fn scan_ls_r() -> Installed {
     let mut sty = BTreeSet::new();
     let mut cls = BTreeSet::new();
-    let mut dbs = Vec::new();
-    if let Some(year) = tex_year_dir() {
-        dbs.push(year.join("texmf-dist/ls-R"));
-        if let Some(root) = year.parent() {
-            dbs.push(root.join("texmf-local/ls-R"));
-        }
-    }
-    for db in dbs {
+    for db in texmf_roots().into_iter().map(|r| r.join("ls-R")) {
         let Ok(text) = std::fs::read_to_string(&db) else { continue };
         for line in text.lines() {
             if line.ends_with(':') || line.starts_with('%') || line.contains(' ') {
@@ -275,14 +288,9 @@ async fn font_faces() -> Arc<Vec<Face>> {
 
 fn scan_fonts() -> Vec<Face> {
     let mut roots: Vec<(PathBuf, &'static str)> = Vec::new();
-    if let Some(year) = tex_year_dir() {
-        for sub in ["texmf-dist/fonts/opentype", "texmf-dist/fonts/truetype"] {
-            roots.push((year.join(sub), "texlive"));
-        }
-        if let Some(root) = year.parent() {
-            for sub in ["texmf-local/fonts/opentype", "texmf-local/fonts/truetype"] {
-                roots.push((root.join(sub), "texlive"));
-            }
+    for tree in texmf_roots() {
+        for sub in ["fonts/opentype", "fonts/truetype"] {
+            roots.push((tree.join(sub), "texlive"));
         }
     }
     roots.push((PathBuf::from("/usr/share/fonts"), "system"));

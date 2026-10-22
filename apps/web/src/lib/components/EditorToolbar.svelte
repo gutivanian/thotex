@@ -175,11 +175,12 @@
 			title={suggesting ? 'Suggesting: your edits are tracked for review' : 'Editing: your edits change the text directly'}
 			onclick={onToggleSuggesting}
 		>
-			<Icon name={suggesting ? 'pen-line' : 'edit'} size={14} />
+			<span class="mode-icon"><Icon name={suggesting ? 'pen-line' : 'edit'} size={14} /></span>
 			<span class="mode-label">{suggesting ? 'Suggesting' : 'Editing'}</span>
+			<span class="mode-short">{suggesting ? 'Suggest' : 'Edit'}</span>
 		</button>
 	{/if}
-	<button class="icon-btn" title="Find and replace (Ctrl+F)" aria-label="Find and replace" disabled={!view} onclick={run((v) => openSearchPanel(v))}><Icon name="search" /></button>
+	<button class="icon-btn find-btn" title="Find and replace (Ctrl+F)" aria-label="Find and replace" disabled={!view} onclick={run((v) => openSearchPanel(v))}><Icon name="search" /></button>
 </div>
 
 <style>
@@ -230,8 +231,24 @@
 		background: var(--c-accent-soft);
 		color: var(--c-accent-text);
 	}
+	.mode-short {
+		display: none;
+	}
+	.mode-icon {
+		display: inline-flex;
+	}
+	/* The mode keeps a word at every width: a short one when narrow. */
 	@container (max-width: 640px) {
 		.mode-label {
+			display: none;
+		}
+		.mode-short {
+			display: inline;
+		}
+	}
+	@container (max-width: 440px) {
+		.mode-icon,
+		.find-btn {
 			display: none;
 		}
 	}

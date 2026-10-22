@@ -24,9 +24,9 @@ items with real users.
 | Framework | Before | After fixes | Notes |
 |---|---|---|---|
 | IxDF UX health (85) | 56 — C | 68 — B | Findable and Usable on phones were the weak factors |
-| Nielsen (issues sev ≥3) | 5 | 0 | 4 open issues of severity ≤2 |
+| Nielsen (issues sev ≥3) | 5 | 0 | No open issues from this audit |
 | WCAG 2.2 AA (axe) | 1 moderate, 1 minor | 0 | Manual items below |
-| Don Norman (principles well met) | 4 / 7 | 6 / 7 | Conceptual model of "Go live" still weak |
+| Don Norman (principles well met) | 4 / 7 | 7 / 7 | Signifiers and live-editing model clarified |
 | Cognitive walkthrough (first task) | ~45 % success | ~80 % | "Sign up → write → compile → share" on a phone |
 | UI design review | 7.4 / 10 | 8.0 / 10 | Consistent tokens; landing page added |
 
@@ -46,10 +46,10 @@ Severity: 4 catastrophic · 3 major · 2 minor · 1 cosmetic.
 | 8 | Editor had no `main` landmark (axe landmark-one-main) | WCAG 1.3.1 / 2.4.1 | 2 | **Fixed** |
 | 9 | Sort headers were `<button role="columnheader">` (axe aria-allowed-role) | WCAG 4.1.2 | 1 | **Fixed** — role on a wrapper, real buttons inside |
 | 10 | Stop pressed while a compile was starting did nothing (found in QA) | Nielsen H3, Norman Feedback | 3 | **Fixed** earlier (1f33e6f, 5282943) |
-| 11 | Narrow editor shows the Editing/Suggesting switch as an icon only | Norman Signifiers, Nielsen H6 | 2 | Open — consider a two-state pill ("Edit / Suggest") instead of a single icon |
-| 12 | "Go live" is not self-explanatory for novices (what is live vs. saved?) | Norman Conceptual model, Nielsen H2 | 2 | Open — go live automatically when a collaborator joins, or rename to "Live editing" with a one-line explanation on first use |
-| 13 | Dashboard rows on phones squeeze title, date and actions on one line | UI review Layout, IxDF Small screens | 1 | Open — two-line rows (title / date) on phones |
-| 14 | First list load shows a skeleton for 3+ s on the dev server | Nielsen H1 | 2 | Open (infrastructure: API latency 1.5–3.5 s on the dev VM) |
+| 11 | Narrow editor shows the Editing/Suggesting switch as an icon only | Norman Signifiers, Nielsen H6 | 2 | **Fixed** — short "Edit" / "Suggest" label at every width (text replaces the icon on phones) |
+| 12 | "Go live" is not self-explanatory for novices (what is live vs. saved?) | Norman Conceptual model, Nielsen H2 | 2 | **Fixed** — "Live editing" / "Live", spoken as "Start / Stop live editing", tooltip says what live means |
+| 13 | Dashboard rows on phones squeeze title, date and actions on one line | UI review Layout, IxDF Small screens | 1 | **Fixed** — name over date; the whole row opens the project |
+| 14 | First list load shows a skeleton for 3+ s on the dev server | Nielsen H1 | 2 | **Fixed** — the three requests run in parallel; the last list shows at once (per-tab cache) and refreshes |
 
 ### What already works well
 
@@ -71,15 +71,14 @@ Severity: 4 catastrophic · 3 major · 2 minor · 1 cosmetic.
 | Create an account | ✅ | ✅ | ✅ | ✅ | "Start writing" lands on Register |
 | Create a project | ✅ | ✅ "New" | ✅ templates | ✅ opens editor | |
 | Type and compile | ✅ | ⚠️ compile is in the PDF tab or Menu | ✅ | ✅ PDF + log | Was ❌ in the editor view before the Menu |
-| Share with a supervisor | ✅ | ✅ Share icon | ⚠️ icon only on phones | ✅ dialog | Label hidden below 900 px |
+| Share with a supervisor | ✅ | ✅ Share icon / Menu → Share | ✅ named "Share" | ✅ dialog | |
 | Read the supervisor's comments | ✅ | ✅ Menu → Review | ✅ | ✅ | Was ❌: no way to open Review on a phone |
 
 ## Recommendations (next)
 
-1. Two-state Edit/Suggest control and an explicit "Live editing" model
-   (findings 11, 12) — validate with 3–5 novice users.
-2. Two-line project rows on phones (13).
-3. Usability test the phone flow above with real students; track task
+1. Validate the Edit/Suggest and "Live editing" wording (11, 12) with 3–5
+   novice users.
+2. Usability test the phone flow above with real students; track task
    success and time on task.
-4. Manual screen-reader pass (NVDA / VoiceOver) of the editor and PDF view;
+3. Manual screen-reader pass (NVDA / VoiceOver) of the editor and PDF view;
    automated checks cover only part of WCAG.
