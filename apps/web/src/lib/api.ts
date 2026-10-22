@@ -572,13 +572,34 @@ export function getGithubToken(): string | null {
 	}
 }
 
+const GH_LOGIN_KEY = 'thotex_github_login';
+
 export function setGithubToken(token: string | null): void {
 	try {
 		if (token) localStorage.setItem(GH_TOKEN_KEY, token);
 		else localStorage.removeItem(GH_TOKEN_KEY);
+		// A pasted token or a disconnect: the signed-in account name no longer applies.
+		localStorage.removeItem(GH_LOGIN_KEY);
 	} catch {
 		/* storage unavailable */
 	}
+}
+
+/** GitHub account name after "Sign in with GitHub" (set by the OAuth callback page). */
+export function getGithubLogin(): string | null {
+	try {
+		return localStorage.getItem(GH_LOGIN_KEY) || null;
+	} catch {
+		return null;
+	}
+}
+
+export async function githubOauthStatus(): Promise<{ configured: boolean }> {
+	return request('/api/v1/github/oauth/status');
+}
+
+export async function githubOauthUrl(): Promise<{ url: string }> {
+	return request('/api/v1/github/oauth/authorize');
 }
 
 function ghHeaders(): Record<string, string> {

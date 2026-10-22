@@ -2,10 +2,11 @@
 //! a commit, pull commits back with a three-way merge, import a repository
 //! as a new project, and create a repository.
 //!
-//! The caller's GitHub token (a fine-grained or classic personal access
-//! token with Contents read/write) is sent by the browser in the
-//! `X-GitHub-Token` header with each request. It is used for that request
-//! only and never stored or logged.
+//! The caller's GitHub token is sent by the browser in the `X-GitHub-Token`
+//! header with each request. It is used for that request only and never
+//! stored or logged. The browser gets it by signing in with GitHub (OAuth
+//! app: THOTEX_GITHUB_CLIENT_ID / THOTEX_GITHUB_CLIENT_SECRET) or from a
+//! personal access token pasted by the user.
 //!
 //! Sync state: `github_links.base_commit` is the last commit both sides agree
 //! on and `github_base_files` the git blob SHA of each file in it. A file's
@@ -21,8 +22,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -44,6 +46,9 @@ use crate::{
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/github/repos", get(list_repos))
+        .route("/github/oauth/status", get(oauth_status))
+        .route("/github/oauth/authorize", get(oauth_authorize))
+        .route("/github/oauth/callback", get(oauth_callback))
         .route("/projects/import/github", post(import_repo))
         .route(
             "/projects/{id}/github",
@@ -51,6 +56,128 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/projects/{id}/github/push", post(push))
         .route("/projects/{id}/github/pull", post(pull))
+}
+
+// ---- Sign in with GitHub (OAuth app) ----
+
+struct OauthConfig {
+    id: String,
+    secret: String,
+    public_url: String,
+}
+
+fn oauth_config() -> Option<OauthConfig> {
+    let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    Some(OauthConfig {
+        id: get("THOTEX_GITHUB_CLIENT_ID")?,
+        secret: get("THOTEX_GITHUB_CLIENT_SECRET")?,
+        public_url: get("THOTEX_PUBLIC_URL")?.trim_end_matches('/').to_string(),
+    })
+}
+
+fn oauth_redirect(cfg: &OauthConfig) -> String {
+    format!("{}/api/v1/github/oauth/callback", cfg.public_url)
+}
+
+/// OAuth `state` values issued in the last 10 minutes.
+fn oauth_states() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    static S: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+const OAUTH_STATE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+async fn oauth_status(_auth: AuthUser) -> Json<Value> {
+    Json(json!({ "data": { "configured": oauth_config().is_some() } }))
+}
+
+/// The GitHub sign-in URL for a popup. Scope `repo`: read and write the
+/// user's repositories (private ones too) and create new ones.
+async fn oauth_authorize(_auth: AuthUser) -> Result<Json<Value>, ApiError> {
+    let cfg = oauth_config().ok_or_else(|| {
+        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "GITHUB_OAUTH_NOT_CONFIGURED", "Sign-in with GitHub is not configured on this server")
+    })?;
+    let mut raw = [0u8; 16];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
+    let state = hex::encode(raw);
+    {
+        let mut map = oauth_states().lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, t| t.elapsed() < OAUTH_STATE_TTL);
+        map.insert(state.clone(), std::time::Instant::now());
+    }
+    let url = format!(
+        "https://github.com/login/oauth/authorize?client_id={}&redirect_uri={}&scope=repo&state={state}&allow_signup=true",
+        crate::cdn::percent_encode(&cfg.id),
+        crate::cdn::percent_encode(&oauth_redirect(&cfg)),
+    );
+    Ok(Json(json!({ "data": { "url": url } })))
+}
+
+#[derive(Deserialize)]
+struct OauthCallback {
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+/// GitHub redirects the popup here. The token goes to the page that opened
+/// the popup and stays in that browser, like a pasted token.
+async fn oauth_callback(Query(q): Query<OauthCallback>) -> Response {
+    fn js<T: serde::Serialize>(v: &T) -> String {
+        serde_json::to_string(v).unwrap_or_else(|_| "null".into())
+    }
+    let page = |token: Option<&str>, login: Option<&str>, message: &str| {
+        Html(format!(
+            "<!doctype html><meta charset=utf-8><title>GitHub</title><p id=m></p><script>\
+             var t={},l={},m={};document.getElementById('m').textContent=m;\
+             if(t){{try{{localStorage.setItem('thotex_github_token',t);localStorage.setItem('thotex_github_login',l||'')}}catch(e){{}}}}\
+             if(window.opener){{window.opener.postMessage({{type:'thotex-github',ok:!!t}},location.origin);setTimeout(function(){{window.close()}},300)}}\
+             </script>",
+            js(&token),
+            js(&login),
+            js(&message)
+        ))
+        .into_response()
+    };
+    let Some(cfg) = oauth_config() else { return page(None, None, "Sign-in with GitHub is not configured.") };
+    let valid = q.state.as_deref().is_some_and(|s| {
+        let mut map = oauth_states().lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(s).is_some_and(|t| t.elapsed() < OAUTH_STATE_TTL)
+    });
+    let (Some(code), true) = (q.code.as_deref(), valid) else {
+        return page(None, None, "GitHub sign-in failed. Close this window and try again.");
+    };
+    let resp = http()
+        .post("https://github.com/login/oauth/access_token")
+        .header("Accept", "application/json")
+        .form(&[
+            ("client_id", cfg.id.as_str()),
+            ("client_secret", cfg.secret.as_str()),
+            ("code", code),
+            ("redirect_uri", oauth_redirect(&cfg).as_str()),
+        ])
+        .send()
+        .await;
+    let token = match resp {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().and_then(|v| v["access_token"].as_str().map(str::to_string)),
+        _ => None,
+    };
+    let Some(token) = token else {
+        return page(None, None, "GitHub refused the sign-in. Close this window and try again.");
+    };
+    // The account name, to show who is connected.
+    let login = match http()
+        .get(format!("{}/user", api_base()))
+        .bearer_auth(&token)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().and_then(|v| v["login"].as_str().map(str::to_string)),
+        _ => None,
+    };
+    page(Some(&token), login.as_deref(), "Connected to GitHub. You can close this window.")
 }
 
 // ---- GitHub client ----

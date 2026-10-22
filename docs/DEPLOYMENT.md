@@ -1268,6 +1268,18 @@ from apt, which a reboot removes. `GET /api/v1/tex/tools` shows what the API
 finds; the API reads TeX Live from `THOTEX_TEXBIN` (default
 `/home/hatch/texlive/2026/bin/x86_64-linux`).
 
+### 22.3a Sign in with GitHub (2026-10-22)
+
+GitHub sync accepts a pasted access token, or — when an OAuth app is
+configured — "Continue with GitHub". Create the app at
+github.com/settings/developers → OAuth Apps → New: homepage
+`https://thotex.gutivanian.id`, callback
+`https://thotex.gutivanian.id/api/v1/github/oauth/callback`. Put
+`THOTEX_GITHUB_CLIENT_ID` and `THOTEX_GITHUB_CLIENT_SECRET` in the API's
+environment (dev VM: next to the other secrets in `/home/hatch/.config/thotex/`;
+Docker: `deploy/docker/.env`) and restart the API. The token stays in the
+user's browser, as before.
+
 ### 22.4 Two deployments, one code base (2026-10-22)
 
 ThoTeX runs either on a host (this dev VM) or in containers

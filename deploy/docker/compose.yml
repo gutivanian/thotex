@@ -42,10 +42,12 @@ services:
       COLLAB_UPSTREAM: collab:1234
       THOTEX_PUBLIC_URL: ${THOTEX_PUBLIC_URL:-http://localhost:8080}
       THOTEX_CORS_ORIGINS: ${THOTEX_PUBLIC_URL:-http://localhost:8080}
-      # Optional: AI help (any OpenAI-compatible endpoint), Mendeley, contact.
+      # Optional: AI help (any OpenAI-compatible endpoint), GitHub sign-in, Mendeley, contact.
       THOTEX_AI_BASE_URL: ${THOTEX_AI_BASE_URL:-}
       THOTEX_AI_API_KEY: ${THOTEX_AI_API_KEY:-}
       THOTEX_AI_MODEL: ${THOTEX_AI_MODEL:-}
+      THOTEX_GITHUB_CLIENT_ID: ${THOTEX_GITHUB_CLIENT_ID:-}
+      THOTEX_GITHUB_CLIENT_SECRET: ${THOTEX_GITHUB_CLIENT_SECRET:-}
       THOTEX_MENDELEY_CLIENT_ID: ${THOTEX_MENDELEY_CLIENT_ID:-}
       THOTEX_MENDELEY_CLIENT_SECRET: ${THOTEX_MENDELEY_CLIENT_SECRET:-}
       THOTEX_CONTACT_EMAIL: ${THOTEX_CONTACT_EMAIL:-}
