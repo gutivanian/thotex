@@ -519,7 +519,7 @@ async fn claim_job(pool: &PgPool) -> Result<Option<ClaimedJob>, sqlx::Error> {
 /// (Same pattern as the API's `build_pool`.)
 async fn build_pool() -> Result<PgPool, String> {
     let pool_options = PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(3)
         .min_connections(1)
         // No ping per acquire (a round trip each to a remote database); only
         // connections idle long enough to have been dropped are checked.

@@ -1188,6 +1188,9 @@ Database: Aiven Postgres `thotex-thotex.d.aivencloud.com:17640/defaultdb` (since
 `/home/hatch/.config/thotex/aiven.env` (mode 600); the forwarder listens on
 `127.0.0.1:15433`. TLS is `sslmode=require` (encrypted end-to-end; hostname
 verification impossible through the local forwarder).
+Connections: the plan caps them for every service together, so the pools stay
+small — API 8 (`THOTEX_DB_MAX_CONNECTIONS`), worker 3 plus one LISTEN
+connection, collab 5.
 
 Artifacts: worker keeps the local copy under `artifacts/<build_id>/output.pdf` and
 (best-effort) uploads to Cloudinary (`CLOUDINARY_URL` in

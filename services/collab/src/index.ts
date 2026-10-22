@@ -66,7 +66,7 @@ function loadPgConfig(): { connectionString?: string } {
   return {};
 }
 
-const pool = new Pool({ ...loadPgConfig(), max: 10 });
+const pool = new Pool({ ...loadPgConfig(), max: 5 });
 
 // ---- document name parsing & path safety ----
 const UUID_RE =

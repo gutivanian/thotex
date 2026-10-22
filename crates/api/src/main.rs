@@ -338,7 +338,14 @@ async fn ready(State(state): State<AppState>) -> (StatusCode, Json<serde_json::V
 async fn build_pool() -> Result<PgPool, String> {
     let pool_options = PgPoolOptions::new()
         // The UI fires several requests at once; each holds a connection.
-        .max_connections(16)
+        // Managed Postgres plans cap connections (Aiven hobbyist: ~20 for
+        // every service together), so keep the default modest.
+        .max_connections(
+            std::env::var("THOTEX_DB_MAX_CONNECTIONS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8),
+        )
         .min_connections(2)
         // A ping on every acquire costs a round trip to the database (about
         // 300 ms to the remote one on the dev VM, doubling every query). Only
