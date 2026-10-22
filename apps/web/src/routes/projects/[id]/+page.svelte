@@ -1027,10 +1027,16 @@
 		}
 	}
 
+	/** Run once the next build has succeeded (a SyncTeX jump waiting for data). */
+	let afterBuild: (() => void) | null = null;
+
 	async function finishBuild(rec: BuildRecord) {
 		logBuild = rec;
+		const then = afterBuild;
+		afterBuild = null;
 		if (rec.status === 'SUCCEEDED') {
 			await loadArtifact(rec.id, rec.root_file.replace(/\.tex$/i, '.pdf'));
+			then?.();
 			if (parseTexLog(rec.log).errors.length > 0) showLogs = true;
 		} else if (rec.status === 'FAILED') {
 			showLogs = true;
@@ -1254,7 +1260,7 @@
 	// ---- SyncTeX ----
 
 	/** Show the cursor's source line in the PDF. */
-	async function syncToPdf() {
+	async function syncToPdf(retry = true) {
 		if (!activePath || activeIsBinary) return;
 		if (!pdfBuildId) {
 			toast('Compile first to jump between the source and the PDF.');
@@ -1268,25 +1274,32 @@
 			await tick();
 			pdfViewer?.showBoxes(r.boxes);
 		} catch (e) {
-			syncFailed(e);
+			syncFailed(e, retry ? () => void syncToPdf(false) : null);
 		}
 	}
 
 	/** Double-click in the PDF: open the source line that produced it. */
-	async function syncToSource(page: number, x: number, y: number) {
+	async function syncToSource(page: number, x: number, y: number, retry = true) {
 		if (!pdfBuildId) return;
 		try {
 			const r = await synctexInverse(pdfBuildId, page, x, y);
 			mobileTab = 'editor';
 			await jumpToSource(r.file, r.line);
 		} catch (e) {
-			syncFailed(e);
+			syncFailed(e, retry ? () => void syncToSource(page, x, y, false) : null);
 		}
 	}
 
-	function syncFailed(e: unknown) {
+	/** `retry` repeats the jump once a fresh build (with SyncTeX data) is in. */
+	function syncFailed(e: unknown, retry: (() => void) | null) {
 		if (e instanceof ApiError && e.code === 'NO_MATCH') toast('No matching position found.');
-		else if (e instanceof ApiError && e.code === 'SYNCTEX_UNAVAILABLE') toast('Recompile to jump between the source and this PDF.');
+		else if (e instanceof ApiError && e.code === 'SYNCTEX_UNAVAILABLE') {
+			// An older PDF (built before SyncTeX was kept): compile, then jump.
+			if (retry && canWrite) {
+				afterBuild = retry;
+				if (!buildBusy) void compile();
+			} else toast('Recompile to jump between the source and this PDF.');
+		}
 		else fail('SyncTeX', e);
 	}
 
