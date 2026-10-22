@@ -962,9 +962,16 @@
 		stopPolling();
 		buildBusy = true;
 		pollFailures = 0;
+		// Until the new build's id arrives, Stop must not act on an older one.
+		currentBuildId = null;
+		cancelPending = false;
 		try {
 			const res = await createBuild(projectId, rf, projectSettings?.engine ?? 'xelatex', clean, prefs.draftMode);
 			currentBuildId = res.build_id;
+			if (cancelPending) {
+				cancelPending = false;
+				await cancelBuild(res.build_id).catch((e) => fail('Cancel failed', e));
+			}
 			const rec = await getBuild(res.build_id);
 			if (res.build_id !== currentBuildId) return; // superseded by a newer compile
 			build = rec;
@@ -1047,9 +1054,19 @@
 		}
 	}
 
+	/** Stop pressed while the build request is still on its way. */
+	let cancelPending = false;
+
 	async function cancelCurrentBuild() {
 		const id = currentBuildId;
-		if (!id) return;
+		if (!id) {
+			// The build is being created: cancel it as soon as its id is known.
+			if (buildBusy) {
+				cancelPending = true;
+				toast('Stopping the compile…');
+			}
+			return;
+		}
 		try {
 			await cancelBuild(id);
 			toast('Stopping the compile…');
