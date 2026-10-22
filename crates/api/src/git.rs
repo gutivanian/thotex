@@ -295,12 +295,19 @@ async fn export(
     merge_parent: Option<&str>,
     message: &str,
 ) -> Result<Option<String>, ApiError> {
-    let files = project_files(state, project_id).await?;
+    // Unchanged since the last export: nothing to read or write. Every git
+    // request (clone and fetch make two) passes here, and reading all files
+    // from a remote database costs seconds.
+    let (fp, last_fp, last_commit) = files_fingerprint(state, project_id).await?;
     let head = rev(repo, "refs/heads/main").await;
+    if merge_parent.is_none() && head.is_some() && last_fp.as_deref() == Some(fp.as_str()) && last_commit == head {
+        return Ok(head);
+    }
+    let files = project_files(state, project_id).await?;
     let head_tree = rev(repo, "refs/heads/main^{tree}").await;
     let tree = files_tree(&files);
     if merge_parent.is_none() && (head_tree.as_deref() == Some(tree.as_str()) || (head.is_none() && files.is_empty())) {
-        save_synced(state, project_id, head.as_deref()).await?;
+        save_synced(state, project_id, head.as_deref(), Some(&fp)).await?;
         return Ok(head);
     }
     let now = chrono::Utc::now().timestamp();
@@ -328,17 +335,37 @@ async fn export(
         .await
         .map_err(internal)?;
     let new_head = rev(repo, "refs/heads/main").await;
-    save_synced(state, project_id, new_head.as_deref()).await?;
+    // `fp` was taken before the files were read: if they changed in between,
+    // the next request sees a different fingerprint and exports again.
+    save_synced(state, project_id, new_head.as_deref(), Some(&fp)).await?;
     Ok(new_head)
 }
 
-async fn save_synced(state: &AppState, project_id: Uuid, commit: Option<&str>) -> Result<(), ApiError> {
+/// Fingerprint of the project's files (computed in the database, so no file
+/// content travels), plus the fingerprint and commit stored at the last export.
+async fn files_fingerprint(state: &AppState, project_id: Uuid) -> Result<(String, Option<String>, Option<String>), ApiError> {
+    sqlx::query_as(
+        "SELECT (SELECT md5(coalesce(string_agg(path || ':' || md5(content) || ':' || coalesce(md5(content_bytes), ''), '/' ORDER BY path), ''))
+                   FROM files WHERE project_id = $1),
+                g.files_fp, g.synced_commit
+         FROM (SELECT 1) one LEFT JOIN git_state g ON g.project_id = $1",
+    )
+    .bind(project_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::internal)
+}
+
+/// `files_fp` None: the files are not known to match (after a push merged
+/// into them), so the next export compares them in full.
+async fn save_synced(state: &AppState, project_id: Uuid, commit: Option<&str>, files_fp: Option<&str>) -> Result<(), ApiError> {
     sqlx::query(
-        "INSERT INTO git_state (project_id, synced_commit, updated_at) VALUES ($1, $2, now())
-         ON CONFLICT (project_id) DO UPDATE SET synced_commit = EXCLUDED.synced_commit, updated_at = now()",
+        "INSERT INTO git_state (project_id, synced_commit, files_fp, updated_at) VALUES ($1, $2, $3, now())
+         ON CONFLICT (project_id) DO UPDATE SET synced_commit = EXCLUDED.synced_commit, files_fp = EXCLUDED.files_fp, updated_at = now()",
     )
     .bind(project_id)
     .bind(commit)
+    .bind(files_fp)
     .execute(&state.pool)
     .await
     .map_err(ApiError::internal)?;
@@ -511,7 +538,7 @@ async fn import_main(state: &AppState, project_id: Uuid, actor: Uuid, repo: &Pat
     };
     let theirs = commit_files(repo, &head).await.map_err(internal)?;
     let summary = merge_into_project(state, project_id, actor, base, theirs, "Git").await?;
-    save_synced(state, project_id, Some(&head)).await?;
+    save_synced(state, project_id, Some(&head), None).await?;
     println!("git: push to {project_id} merged: {summary}");
     Ok(())
 }

@@ -30,9 +30,13 @@
 		/** Project files changed (after a merge). */
 		onMerged: () => void;
 		onSessionError: (e: unknown) => boolean;
+		/** In the editor's side panel instead of a dialog. */
+		inline?: boolean;
+		/** Opens the GitHub dialog (shown as a link at the top). */
+		onGithub?: () => void;
 	}
 
-	let { open, projectId, canWrite, onClose, beforeSync, onMerged, onSessionError }: Props = $props();
+	let { open, projectId, canWrite, onClose, beforeSync, onMerged, onSessionError, inline = false, onGithub }: Props = $props();
 
 	let available = $state(true);
 	let tokens = $state<GitToken[]>([]);
@@ -86,58 +90,14 @@
 	const STATUS: Record<string, string> = { A: 'added', M: 'changed', D: 'deleted', R: 'renamed', C: 'copied' };
 </script>
 
-<Modal {open} title="Git" {onClose} width="560px">
-	<div class="panel">
+{#snippet content()}
+	<div class="panel" class:inline>
 		{#if !available}
 			<p class="err">Git is not available on this server.</p>
 		{/if}
-		<section>
-			<h3>Clone</h3>
-			<div class="row">
-				<code class="url" data-testid="clone-url">git clone {cloneUrl}</code>
-				<button class="icon-btn" title="Copy" aria-label="Copy clone command" onclick={() => void navigator.clipboard?.writeText(`git clone ${cloneUrl}`)}><Icon name="copy" /></button>
-			</div>
-			<p class="muted">Password: a git token below (any user name).</p>
-		</section>
-
-		<section>
-			<h3>Git tokens</h3>
-			{#if newToken}
-				<div class="token-new" role="status">
-					<code data-testid="new-token">{newToken}</code>
-					<button class="icon-btn" title="Copy" aria-label="Copy token" onclick={() => void navigator.clipboard?.writeText(newToken ?? '')}><Icon name="copy" /></button>
-				</div>
-				<p class="muted">Shown once.</p>
-			{/if}
-			<form
-				class="row"
-				onsubmit={(e) => {
-					e.preventDefault();
-					void act('token', async () => {
-						const t = await createGitToken(tokenLabel.trim());
-						newToken = t.token;
-						tokenLabel = '';
-						tokens = await listGitTokens();
-					});
-				}}
-			>
-				<label class="sr-only" for="git-token-label">Token name</label>
-				<input id="git-token-label" class="field" placeholder="Token name" maxlength="80" bind:value={tokenLabel} />
-				<button class="btn" type="submit" disabled={busy !== ''}>Create token</button>
-			</form>
-			{#if tokens.length}
-				<ul class="list">
-					{#each tokens as t (t.id)}
-						<li>
-							<span class="name">{t.label || 'Untitled'}</span>
-							<span class="muted">{t.last_used_at ? `used ${new Date(t.last_used_at).toLocaleDateString()}` : 'never used'}</span>
-							<button class="icon-btn" aria-label={`Delete token ${t.label || 'Untitled'}`} onclick={() => void act('token', async () => { await deleteGitToken(t.id); tokens = await listGitTokens(); })}><Icon name="trash" /></button>
-						</li>
-					{/each}
-				</ul>
-			{/if}
-		</section>
-
+		{#if onGithub}
+			<button class="btn ghost gh" onclick={onGithub}><Icon name="git-branch" /> GitHub</button>
+		{/if}
 		<section>
 			<h3>Branches</h3>
 			{#if canWrite}
@@ -204,15 +164,113 @@
 			{/if}
 		</section>
 
+		<section>
+			<h3>Clone</h3>
+			<div class="row">
+				<code class="url" data-testid="clone-url">git clone {cloneUrl}</code>
+				<button class="icon-btn" title="Copy" aria-label="Copy clone command" onclick={() => void navigator.clipboard?.writeText(`git clone ${cloneUrl}`)}><Icon name="copy" /></button>
+			</div>
+			<p class="muted">Password: a git token below (any user name).</p>
+		</section>
+
+		<section>
+			<h3>Git tokens</h3>
+			{#if newToken}
+				<div class="token-new" role="status">
+					<code data-testid="new-token">{newToken}</code>
+					<button class="icon-btn" title="Copy" aria-label="Copy token" onclick={() => void navigator.clipboard?.writeText(newToken ?? '')}><Icon name="copy" /></button>
+				</div>
+				<p class="muted">Shown once.</p>
+			{/if}
+			<form
+				class="row"
+				onsubmit={(e) => {
+					e.preventDefault();
+					void act('token', async () => {
+						const t = await createGitToken(tokenLabel.trim());
+						newToken = t.token;
+						tokenLabel = '';
+						tokens = await listGitTokens();
+					});
+				}}
+			>
+				<label class="sr-only" for="git-token-label">Token name</label>
+				<input id="git-token-label" class="field" placeholder="Token name" maxlength="80" bind:value={tokenLabel} />
+				<button class="btn" type="submit" disabled={busy !== ''}>Create token</button>
+			</form>
+			{#if tokens.length}
+				<ul class="list">
+					{#each tokens as t (t.id)}
+						<li>
+							<span class="name">{t.label || 'Untitled'}</span>
+							<span class="muted">{t.last_used_at ? `used ${new Date(t.last_used_at).toLocaleDateString()}` : 'never used'}</span>
+							<button class="icon-btn" aria-label={`Delete token ${t.label || 'Untitled'}`} onclick={() => void act('token', async () => { await deleteGitToken(t.id); tokens = await listGitTokens(); })}><Icon name="trash" /></button>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
+
 		{#if notice}<p class="ok" role="status">{notice}</p>{/if}
 		{#if error}<p class="err" role="alert">{error}</p>{/if}
 	</div>
-</Modal>
+{/snippet}
+
+{#if inline}
+	<section class="side" aria-label="Version control">
+		<div class="head">
+			<span class="title">Version control</span>
+			<button class="icon-btn" title="Refresh" aria-label="Refresh branches" onclick={() => void refresh()}><Icon name="refresh" size={15} /></button>
+			<button class="icon-btn" aria-label="Close version control" onclick={onClose}><Icon name="x" /></button>
+		</div>
+		{@render content()}
+	</section>
+{:else}
+	<Modal {open} title="Git" {onClose} width="560px">
+		{@render content()}
+	</Modal>
+{/if}
 
 <style>
 	.panel {
 		display: grid;
 		gap: 16px;
+	}
+	.side {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+		min-height: 0;
+	}
+	.head {
+		display: flex;
+		align-items: center;
+		height: var(--toolbar-h);
+		padding: 0 var(--space-2) 0 var(--space-3);
+		border-bottom: 1px solid var(--c-border);
+		flex-shrink: 0;
+	}
+	.title {
+		flex: 1;
+		font-family: var(--font-display);
+		font-weight: 600;
+		font-size: 15px;
+	}
+	/* Narrow side bar: the branch name gets its own line. */
+	.panel.inline .list .name {
+		flex-basis: 100%;
+	}
+	.panel.inline .url {
+		flex-basis: 0;
+	}
+	.panel.inline {
+		padding: 12px;
+		overflow-y: auto;
+		min-height: 0;
+		align-content: start;
+	}
+	.gh {
+		justify-self: start;
 	}
 	h3 {
 		margin: 0 0 6px;

@@ -324,7 +324,7 @@
 	}
 
 	// ---- layout / panels ----
-	type SideTab = 'files' | 'search' | 'builds' | 'versions' | 'review' | 'chat' | 'ai';
+	type SideTab = 'files' | 'search' | 'builds' | 'versions' | 'git' | 'review' | 'chat' | 'ai';
 	let sideTab = $state<SideTab>('files');
 	let sideOpen = $state(true);
 	let focusMode = $state(false);
@@ -338,7 +338,6 @@
 	let showSettings = $state(false);
 	let showShortcuts = $state(false);
 	let showGithub = $state(false);
-	let showGit = $state(false);
 	let showPalette = $state(false);
 	let showRefs = $state(false);
 	let showLinked = $state(false);
@@ -1705,6 +1704,7 @@
 		search: 'Search',
 		builds: 'Builds',
 		versions: 'History',
+		git: 'Git',
 		review: 'Review',
 		chat: 'Chat',
 		ai: 'AI'
@@ -1714,6 +1714,7 @@
 		search: 'search',
 		builds: 'archive',
 		versions: 'history',
+		git: 'git-branch',
 		review: 'message',
 		chat: 'message',
 		ai: 'sparkle'
@@ -1738,11 +1739,22 @@
 		{ label: 'Chat', icon: 'message', onSelect: () => phonePanel('chat') },
 		{ label: 'AI assistant', icon: 'sparkle', onSelect: () => phonePanel('ai') },
 		{ label: 'File history', icon: 'history', onSelect: () => phonePanel('versions') },
+		{ label: 'Version control', icon: 'git-branch', onSelect: () => phonePanel('git') },
 		{ label: 'Compile history', icon: 'archive', onSelect: () => phonePanel('builds') },
 		{ kind: 'separator' },
 		{ label: 'Settings', icon: 'settings', onSelect: () => (showSettings = true) },
 		{ label: 'All commands', icon: 'search', onSelect: () => (showPalette = true) }
 	]);
+
+	/** The git panel lives in the side bar (phones: the panel pane). */
+	function showGitPanel() {
+		if (window.matchMedia('(max-width: 900px)').matches) phonePanel('git');
+		else {
+			sideTab = 'git';
+			sideOpen = true;
+			focusMode = false;
+		}
+	}
 
 	function openSide(tab: SideTab) {
 		if (sideOpen && sideTab === tab) sideOpen = false;
@@ -1857,7 +1869,7 @@
 		{ label: 'Make a copy', icon: 'copy', onSelect: () => void makeCopy() },
 		{ label: 'References', icon: 'book', onSelect: () => (showRefs = true) },
 		{ label: 'Linked files', icon: 'link', onSelect: () => (showLinked = true) },
-		{ label: 'Git clone & branches', icon: 'git-branch', onSelect: () => (showGit = true) },
+		{ label: 'Git clone & branches', icon: 'git-branch', onSelect: () => showGitPanel() },
 		{ label: 'GitHub', icon: 'git-branch', onSelect: () => (showGithub = true) },
 		{ kind: 'separator' },
 		{ label: 'Settings', icon: 'settings', onSelect: () => (showSettings = true) }
@@ -2153,6 +2165,7 @@
 				</button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'ai'} aria-pressed={showSide && sideTab === 'ai'} title="AI assistant" aria-label="AI assistant" onclick={() => openSide('ai')}><Icon name="sparkle" size={18} /></button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'versions'} aria-pressed={showSide && sideTab === 'versions'} title="File history" aria-label="File history" onclick={() => openSide('versions')}><Icon name="history" size={18} /></button>
+				<button class="rail-btn" class:active={showSide && sideTab === 'git'} aria-pressed={showSide && sideTab === 'git'} title="Version control (git branches, clone, GitHub)" aria-label="Version control" onclick={() => openSide('git')}><Icon name="git-branch" size={18} /></button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'builds'} aria-pressed={showSide && sideTab === 'builds'} title="Compile history" aria-label="Compile history" onclick={() => openSide('builds')}><Icon name="archive" size={18} /></button>
 				<span class="rail-grow"></span>
 				<button class="rail-btn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick={() => (showShortcuts = true)}><Icon name="help" size={18} /></button>
@@ -2204,6 +2217,18 @@
 								versionSel = null;
 								sideTab = 'files';
 							}}
+						/>
+					{:else if sideTab === 'git'}
+						<GitPanel
+							inline
+							open={showSide && sideTab === 'git'}
+							{projectId}
+							{canWrite}
+							onClose={() => (sideTab = 'files')}
+							beforeSync={flushEdits}
+							onMerged={() => void afterExternalChange()}
+							onSessionError={sessionExpired}
+							onGithub={() => (showGithub = true)}
 						/>
 					{:else if sideTab === 'review'}
 						<ReviewPanel
@@ -2653,15 +2678,6 @@
 	onSessionError={sessionExpired}
 />
 
-<GitPanel
-	open={showGit}
-	{projectId}
-	{canWrite}
-	onClose={() => (showGit = false)}
-	beforeSync={flushEdits}
-	onMerged={() => void afterExternalChange()}
-	onSessionError={sessionExpired}
-/>
 
 <GithubPanel
 	open={showGithub}

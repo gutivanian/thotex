@@ -553,7 +553,7 @@
 			<div class="state hero">
 				<h2>Start your first <span class="ink">document</span>.</h2>
 				<p>Create a blank project, or open the example to see math, tables and cross references in action.</p>
-				<div class="row">
+				<div class="starters">
 					{#each TEMPLATES as t (t.id)}
 						<button class={`btn lg ${t.id === 'blank' ? 'primary' : ''}`} onclick={() => startNew(t)}>
 							<Icon name={t.id === 'blank' ? 'file-plus' : 'sparkle'} />
@@ -1222,7 +1222,7 @@
 		max-width: 52ch;
 		font-size: 15px;
 	}
-	.row {
+	.starters {
 		display: flex;
 		flex-wrap: wrap;
 		gap: var(--space-2);
