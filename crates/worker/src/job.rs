@@ -417,7 +417,14 @@ pub async fn run_job(pool: &PgPool, config: &WorkerConfig, job: ClaimedJob) -> R
         hasher.update(b"\x00");
     }
     let source_hash = hex::encode(hasher.finalize());
-    sqlx::query("UPDATE builds SET source_hash = $1, status = 'RUNNING' WHERE id = $2")
+    // Only PREPARING moves on: a cancel that arrived meanwhile
+    // (CANCEL_REQUESTED) must not be overwritten, or the build would run to
+    // its timeout; it is honored just below, before the compiler starts.
+    sqlx::query(
+        "UPDATE builds SET source_hash = $1,
+             status = CASE WHEN status = 'PREPARING' THEN 'RUNNING' ELSE status END
+         WHERE id = $2",
+    )
         .bind(&source_hash)
         .bind(job.id)
         .execute(pool)
