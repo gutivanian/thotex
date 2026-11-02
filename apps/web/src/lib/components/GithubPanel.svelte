@@ -5,6 +5,7 @@
 <script lang="ts">
 	import Modal from './Modal.svelte';
 	import GithubToken from './GithubToken.svelte';
+	import RepoPicker from './RepoPicker.svelte';
 	import {
 		ApiError,
 		getGithubToken,
@@ -49,6 +50,8 @@
 	let login = $state('');
 	let createNew = $state(true);
 	let repoName = $state('');
+	/** The suggested name for a new repository, kept while "Existing" is chosen. */
+	let newRepoName = $state('');
 	let branch = $state('');
 	let makePrivate = $state(true);
 	let message = $state('');
@@ -71,7 +74,8 @@
 				const r = await githubRepos();
 				repos = r.repos;
 				login = r.login;
-				if (!repoName) repoName = `${r.login}/${projectName.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'thotex-project'}`;
+				newRepoName ||= `${r.login}/${projectName.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'thotex-project'}`;
+				if (createNew && !repoName) repoName = newRepoName;
 			}
 		} catch (e) {
 			handle(e);
@@ -236,14 +240,15 @@
 					}}
 				>
 					<div class="seg" role="radiogroup" aria-label="Repository type">
-						<label><input type="radio" name="gh-mode" checked={createNew} onchange={() => (createNew = true)} /> New repository</label>
-						<label><input type="radio" name="gh-mode" checked={!createNew} onchange={() => (createNew = false)} /> Existing, empty</label>
+						<label><input type="radio" name="gh-mode" checked={createNew} onchange={() => { createNew = true; repoName = newRepoName; }} /> New repository</label>
+						<label><input type="radio" name="gh-mode" checked={!createNew} onchange={() => { if (createNew) newRepoName = repoName; createNew = false; repoName = ''; }} /> Existing, empty</label>
 					</div>
 					<label for="gh-repo">Repository</label>
-					<input id="gh-repo" class="field" list="gh-repos" bind:value={repoName} placeholder={`${login || 'owner'}/name`} autocomplete="off" />
-					<datalist id="gh-repos">
-						{#each repos as r (r.full_name)}<option value={r.full_name}></option>{/each}
-					</datalist>
+					{#if createNew}
+						<input id="gh-repo" class="field" bind:value={repoName} placeholder={`${login || 'owner'}/name`} autocomplete="off" />
+					{:else}
+						<RepoPicker id="gh-repo" repos={repos.filter((r) => r.can_push)} bind:value={repoName} loading={loading} />
+					{/if}
 					<label for="gh-branch">Branch</label>
 					<input id="gh-branch" class="field" bind:value={branch} placeholder="default" autocomplete="off" />
 					{#if createNew}

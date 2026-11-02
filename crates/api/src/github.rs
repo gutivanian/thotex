@@ -778,13 +778,21 @@ impl Drop for SyncGuard {
 async fn list_repos(_auth: AuthUser, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let gh = token_from(&headers)?;
     let user = gh.get("/user").await?;
-    let repos = gh
-        .get("/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member")
-        .await?;
+    // All of them (for the picker's search), 100 per page, at most 1000.
+    let mut repos: Vec<Value> = Vec::new();
+    for page in 1..=10 {
+        let batch = gh
+            .get(&format!("/user/repos?per_page=100&page={page}&sort=updated&affiliation=owner,collaborator,organization_member"))
+            .await?;
+        let batch = batch.as_array().cloned().unwrap_or_default();
+        let full = batch.len() == 100;
+        repos.extend(batch);
+        if !full {
+            break;
+        }
+    }
     let list: Vec<Value> = repos
-        .as_array()
-        .into_iter()
-        .flatten()
+        .iter()
         .map(|r| {
             json!({
                 "full_name": r["full_name"],

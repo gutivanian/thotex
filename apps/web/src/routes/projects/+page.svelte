@@ -35,6 +35,7 @@
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import GithubToken from '$lib/components/GithubToken.svelte';
+	import RepoPicker from '$lib/components/RepoPicker.svelte';
 	import McpDialog from '$lib/components/McpDialog.svelte';
 	import type { GithubRepo } from '$lib/types';
 
@@ -117,6 +118,7 @@
 	let ghOpen = $state(false);
 	let ghToken = $state<string | null>(null);
 	let ghRepos = $state<GithubRepo[]>([]);
+	let ghReposLoading = $state(false);
 	let ghRepo = $state('');
 	let ghBranch = $state('');
 	let ghName = $state('');
@@ -126,10 +128,13 @@
 	async function loadRepos() {
 		ghRepos = [];
 		if (!getGithubToken()) return;
+		ghReposLoading = true;
 		try {
 			ghRepos = (await githubRepos()).repos;
 		} catch (e) {
 			if (!sessionExpired(e)) ghError = errMsg(e);
+		} finally {
+			ghReposLoading = false;
 		}
 	}
 
@@ -683,10 +688,7 @@
 			}}
 		>
 			<label for="grepo">Repository</label>
-			<input id="grepo" class="field" list="grepos" bind:value={ghRepo} placeholder="owner/name" autocomplete="off" />
-			<datalist id="grepos">
-				{#each ghRepos as r (r.full_name)}<option value={r.full_name}></option>{/each}
-			</datalist>
+			<RepoPicker id="grepo" repos={ghRepos} bind:value={ghRepo} loading={ghReposLoading} />
 			<label for="gbranch">Branch</label>
 			<input id="gbranch" class="field" bind:value={ghBranch} placeholder={ghRepos.find((r) => r.full_name === ghRepo)?.default_branch ?? 'default'} autocomplete="off" />
 			<label for="gname">Project name</label>
