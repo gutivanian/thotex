@@ -116,7 +116,7 @@
 		}}
 	>
 		{#if chosen}
-			<span class="name">{chosen.full_name}</span>
+			<span class="name" title={chosen.full_name}>{chosen.full_name}</span>
 			{#if chosen.private}<span class="pill muted">private</span>{/if}
 		{:else}
 			<span class="ph">{loading ? 'Loading repositories…' : value || placeholder}</span>
@@ -153,7 +153,10 @@
 						onclick={() => pick(r)}
 						onkeydown={() => {}}
 					>
-						<span class="name">{r.full_name}</span>
+						<span class="name" title={r.full_name}>
+							<span class="repo">{r.full_name.split('/').slice(1).join('/')}</span>
+							<span class="owner">{r.full_name.split('/')[0]}</span>
+						</span>
 						{#if r.private}<span class="pill muted">private</span>{/if}
 						{#if r.full_name === value}<Icon name="check" size={14} />{/if}
 					</li>
@@ -235,14 +238,27 @@
 	li .name {
 		flex: 1;
 		min-width: 0;
-		overflow-wrap: anywhere;
-		font-family: var(--font-mono);
+		display: flex;
+		flex-direction: column;
+	}
+	li .repo,
+	li .owner {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	li .repo {
+		font-weight: 500;
+	}
+	li .owner {
+		font-size: 11px;
+		color: var(--c-muted);
 	}
 	li.active {
 		background: var(--c-raised);
 	}
-	li[aria-selected='true'] .name {
-		font-weight: 600;
+	li[aria-selected='true'] .repo {
+		font-weight: 700;
 	}
 	li.empty {
 		color: var(--c-muted);
