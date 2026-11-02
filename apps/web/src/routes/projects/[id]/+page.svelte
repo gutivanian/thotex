@@ -81,6 +81,7 @@
 	import SettingsModal from '$lib/components/SettingsModal.svelte';
 	import ShortcutsModal from '$lib/components/ShortcutsModal.svelte';
 	import GithubPanel from '$lib/components/GithubPanel.svelte';
+	import EditorSkeleton from '$lib/components/EditorSkeleton.svelte';
 	import VersionControl from '$lib/components/VersionControl.svelte';
 	import CommandPalette, { type Command } from '$lib/components/CommandPalette.svelte';
 	import CompareDialog from '$lib/components/CompareDialog.svelte';
@@ -146,6 +147,9 @@
 	let openTabs = $state<string[]>([]);
 	let activePath = $state<string | null>(null);
 	let contentLoading = $state(false);
+	/** Live editing is on but the shared document has not arrived yet. */
+	let collabSyncing = $state(false);
+	let collabSyncTimer: ReturnType<typeof setTimeout> | undefined;
 	const active = $derived(activePath ? buffers[activePath] : undefined);
 	const activeIsBinary = $derived(!!activePath && binaryPaths.has(activePath));
 	const dirty = $derived(!!active && active.content !== active.saved);
@@ -243,12 +247,33 @@
 				if (activePath === path) editorKey += 1;
 			});
 		});
-		// First sync carries the server-seeded document: adopt it as the save baseline.
+		// First sync carries the server-seeded document: adopt it as the save
+		// baseline. Until then the editor shows a loading state, never an
+		// empty document.
 		let syncedOnce = false;
+		collabSyncing = true;
+		clearTimeout(collabSyncTimer);
+		collabSyncTimer = setTimeout(() => {
+			if (collabSession !== session || !collabSyncing) return;
+			teardownCollab();
+			toast('Live editing could not connect — edits are saved normally.', 'error');
+			void reloadFile(path).then(() => {
+				if (activePath === path) editorKey += 1;
+			});
+		}, 12_000);
 		session.provider.on('synced', () => {
 			if (!syncedOnce && buffers[path]) {
 				syncedOnce = true;
-				buffers[path].saved = session.ytext.toString();
+				// The editor mounts after this with the shared text as its
+				// document (the Yjs binding keeps them equal from then on).
+				const text = session.ytext.toString();
+				buffers[path].content = text;
+				buffers[path].saved = text;
+			}
+			if (collabSession === session && collabSyncing) {
+				collabSyncing = false;
+				clearTimeout(collabSyncTimer);
+				editorKey += 1;
 			}
 		});
 		collabSession = session;
@@ -271,8 +296,9 @@
 			})
 		];
 		collabOn = true;
-		// Start the remounted editor empty; the server seeds the shared Y.Text
-		// from the files table (never pre-fill: it would duplicate the seed).
+		// Until the first sync the editor is not shown; then it starts from the
+		// shared Y.Text (never pre-fill it: the server seeds it from the files
+		// table and a local copy would duplicate the seed).
 		buffers[path] = { content: '', saved: '' };
 		editorKey += 1;
 	}
@@ -315,6 +341,8 @@
 		collabExtensions = [];
 		collabError = null;
 		collabOn = false;
+		collabSyncing = false;
+		clearTimeout(collabSyncTimer);
 	}
 
 	async function disableCollab() {
@@ -2366,8 +2394,8 @@
 								onLabel={(v, l) => void doLabel(v, l)}
 								onClose={() => (versionSel = null)}
 							/>
-						{:else if contentLoading}
-							<div class="center muted"><div class="spinner" aria-hidden="true"></div> Loading file…</div>
+						{:else if contentLoading || collabSyncing || (filesLoading && !activePath)}
+							<EditorSkeleton label={collabSyncing ? 'Connecting live editing…' : 'Loading…'} />
 						{:else if activePath && activeIsBinary}
 							{#key activePath}
 								<BinaryPreview {projectId} path={activePath} size={files.find((f) => f.path === activePath)?.size} />
