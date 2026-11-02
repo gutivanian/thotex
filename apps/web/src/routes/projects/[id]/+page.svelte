@@ -12,6 +12,8 @@
 		listProjects,
 		getProject,
 		listFiles,
+		getGithubToken,
+		githubStatus,
 		getFileContent,
 		getFileVersioned,
 		listMembers,
@@ -367,6 +369,34 @@
 	let showSettings = $state(false);
 	let showShortcuts = $state(false);
 	let showGithub = $state(false);
+
+	// ---- GitHub: notice commits pushed outside ThoTeX ----
+	let githubBehind = $state(false);
+	let githubTabNonce = $state(0);
+	let githubToastedHead: string | null = null;
+	let githubCheckedAt = 0;
+
+	async function checkGithub(force = false) {
+		if (!getGithubToken() || document.hidden) return;
+		if (!force && Date.now() - githubCheckedAt < 60_000) return;
+		githubCheckedAt = Date.now();
+		try {
+			const s = await githubStatus(projectId);
+			const head = s.remote?.head ?? null;
+			githubBehind = !!(s.linked && s.remote?.has_new_commits);
+			if (githubBehind && head !== githubToastedHead) {
+				githubToastedHead = head;
+				toast(`New commits on GitHub (${s.repo}).`, 'info', 15000, { label: 'View', run: openGithubTab });
+			}
+		} catch {
+			/* offline or GitHub unavailable: next check */
+		}
+	}
+
+	function openGithubTab() {
+		githubTabNonce += 1;
+		showGitPanel();
+	}
 	let showPalette = $state(false);
 	let showRefs = $state(false);
 	let showLinked = $state(false);
@@ -962,6 +992,7 @@
 	 * change on its own.
 	 */
 	async function afterExternalChange() {
+		void checkGithub(true);
 		try {
 			files = await listFiles(projectId);
 		} catch (e) {
@@ -1715,6 +1746,21 @@
 		};
 	});
 
+	// GitHub: check on open, every 3 minutes, and when the tab regains focus.
+	$effect(() => {
+		const first = setTimeout(() => void checkGithub(true), 2000);
+		const t = setInterval(() => void checkGithub(), 180_000);
+		const onFocus = () => void checkGithub();
+		window.addEventListener('focus', onFocus);
+		document.addEventListener('visibilitychange', onFocus);
+		return () => {
+			clearTimeout(first);
+			clearInterval(t);
+			window.removeEventListener('focus', onFocus);
+			document.removeEventListener('visibilitychange', onFocus);
+		};
+	});
+
 	// ---- layout ----
 
 	function setLayout(l: LayoutMode) {
@@ -2207,7 +2253,10 @@
 				</button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'ai'} aria-pressed={showSide && sideTab === 'ai'} title="AI assistant" aria-label="AI assistant" onclick={() => openSide('ai')}><Icon name="sparkle" size={18} /></button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'versions'} aria-pressed={showSide && sideTab === 'versions'} title="File history" aria-label="File history" onclick={() => openSide('versions')}><Icon name="history" size={18} /></button>
-				<button class="rail-btn" class:active={showSide && sideTab === 'git'} aria-pressed={showSide && sideTab === 'git'} title="Version control (git branches, clone, GitHub)" aria-label="Version control" onclick={() => openSide('git')}><Icon name="git-branch" size={18} /></button>
+				<button class="rail-btn" class:active={showSide && sideTab === 'git'} aria-pressed={showSide && sideTab === 'git'} title={githubBehind ? 'Version control — new commits on GitHub' : 'Version control (git branches, clone, GitHub)'} aria-label={githubBehind ? 'Version control, new commits on GitHub' : 'Version control'} onclick={() => openSide('git')}>
+					<Icon name="git-branch" size={18} />
+					{#if githubBehind}<span class="rail-badge" data-testid="gh-behind">↓</span>{/if}
+				</button>
 				<button class="rail-btn" class:active={showSide && sideTab === 'builds'} aria-pressed={showSide && sideTab === 'builds'} title="Compile history" aria-label="Compile history" onclick={() => openSide('builds')}><Icon name="archive" size={18} /></button>
 				<span class="rail-grow"></span>
 				<button class="rail-btn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick={() => (showShortcuts = true)}><Icon name="help" size={18} /></button>
@@ -2280,6 +2329,7 @@
 							beforeSync={flushEdits}
 							onChanged={() => void afterExternalChange()}
 							onSessionError={sessionExpired}
+							showGithub={githubTabNonce}
 						/>
 					{:else if sideTab === 'review'}
 						<ReviewPanel

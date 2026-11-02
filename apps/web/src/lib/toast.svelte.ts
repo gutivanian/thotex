@@ -6,6 +6,12 @@ export interface Toast {
 	id: number;
 	kind: ToastKind;
 	message: string;
+	action?: ToastAction;
+}
+
+export interface ToastAction {
+	label: string;
+	run: () => void;
 }
 
 let nextId = 1;
@@ -16,8 +22,8 @@ export function dismissToast(id: number): void {
 	if (i >= 0) toasts.splice(i, 1);
 }
 
-export function toast(message: string, kind: ToastKind = 'info', ms = kind === 'error' ? 7000 : 3500): void {
+export function toast(message: string, kind: ToastKind = 'info', ms = kind === 'error' ? 7000 : 3500, action?: ToastAction): void {
 	const id = nextId++;
-	toasts.push({ id, kind, message });
+	toasts.push({ id, kind, message, action });
 	setTimeout(() => dismissToast(id), ms);
 }

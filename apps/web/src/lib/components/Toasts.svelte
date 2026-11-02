@@ -9,6 +9,10 @@
 		<div class={`toast ${t.kind}`}>
 			<Icon name={t.kind === 'error' ? 'alert-circle' : t.kind === 'success' ? 'check' : 'info'} />
 			<span>{t.message}</span>
+			{#if t.action}
+				{@const a = t.action}
+				<button class="act" onclick={() => (dismissToast(t.id), a.run())}>{a.label}</button>
+			{/if}
 			<button class="icon-btn" aria-label="Dismiss" onclick={() => dismissToast(t.id)}><Icon name="x" size={14} /></button>
 		</div>
 	{/each}
@@ -50,6 +54,16 @@
 	}
 	.toast.success :global(.icon) {
 		color: var(--c-success-soft);
+	}
+	.toast .act {
+		padding: 3px 10px;
+		border: 1px solid currentColor;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		font-weight: 600;
+		cursor: pointer;
 	}
 	.toast .icon-btn {
 		color: inherit;

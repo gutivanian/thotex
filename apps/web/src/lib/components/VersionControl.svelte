@@ -21,9 +21,11 @@
 		/** Project files changed (merge or pull). */
 		onChanged: () => void;
 		onSessionError: (e: unknown) => boolean;
+		/** Bumped to show the GitHub tab with fresh status (new commits on GitHub). */
+		showGithub?: number;
 	}
 
-	let { open, projectId, projectName, isOwner, canWrite, onClose, beforeSync, onChanged, onSessionError }: Props = $props();
+	let { open, projectId, projectName, isOwner, canWrite, onClose, beforeSync, onChanged, onSessionError, showGithub = 0 }: Props = $props();
 
 	type Kind = 'github' | 'git';
 	const KEY = 'thotex_vc_tab';
@@ -36,6 +38,15 @@
 	}
 	let kind = $state<Kind>(remembered());
 	let reloadKey = $state(0);
+
+	let shownGithub = 0;
+	$effect(() => {
+		if (showGithub > shownGithub) {
+			shownGithub = showGithub;
+			kind = 'github';
+			reloadKey += 1;
+		}
+	});
 
 	function pick(k: Kind) {
 		kind = k;
