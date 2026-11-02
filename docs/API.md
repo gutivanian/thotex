@@ -1017,6 +1017,16 @@ The system MUST validate paths returned from SyncTeX data before opening project
 
 ## 14. Git API
 
+> **Implemented (2026-11):** the project's repository is served at
+> `/git/{project_id}.git` (smart HTTP, git tokens) and the JSON API has
+> `GET /projects/{id}/git`, `GET|POST|DELETE /projects/{id}/branches`,
+> `GET /projects/{id}/branches/compare?name=`, `POST /projects/{id}/branches/merge`,
+> and for History → Git `GET /projects/{id}/git/commits?branch=` →
+> `{branch, commits: [{sha, author, date, merge, message}]}` (100 newest;
+> automatic snapshots are titled "Changes from ThoTeX") and
+> `GET /projects/{id}/git/commits/{sha}` → `{sha, files: [{status A|M|D|R, path}]}`.
+> The sections below are the original design.
+
 Git operations SHOULD use asynchronous jobs for operations that can take significant time.
 
 ### 14.1 Repository status
@@ -1640,7 +1650,12 @@ call; the server never stores it. GitHub failures map to `GITHUB_*` codes
   app, then redirects to its install page) and, after an install or a change
   of repositories, to `GET /github/app/installed` (posts
   `{type: 'thotex-github-installed'}`). Nothing user-specific is stored.
-- `GET /github/repos` → `{login, repos: [{full_name, private, default_branch, can_push}]}`.
+- `GET /github/repos` → `{login, repos: [{full_name, private, default_branch, can_push}]}` (every page, up to 1000).
+- History → GitHub (member, token header): `GET /projects/{id}/github/commits`
+  → `{linked, repo, branch, commits: [{sha, message, author, date, url,
+  synced}]}` (50 newest on the linked branch; `synced` = the last sync);
+  `GET /projects/{id}/github/commits/{sha}` → `{sha, files: [{path, status,
+  additions, deletions}]}`.
 - `GET /projects/{id}/github` (member) → `{linked, repo, branch,
   base_commit, synced_at, local_changes: {changed, deleted}, remote: {head,
   has_new_commits} | null}` (`remote` only with a token).
