@@ -47,9 +47,12 @@
 
 	const shown = $derived.by(() => {
 		const q = query.trim().toLowerCase();
-		return commands
+		const hits = commands
 			.map((c) => ({ c, s: score(`${c.group} ${c.label}`, q) ?? score(c.label, q) }))
-			.filter((x): x is { c: Command; s: number } => x.s !== null)
+			.filter((x): x is { c: Command; s: number } => x.s !== null);
+		// Loose letter-by-letter matches only when nothing contains the text.
+		const direct = hits.filter((x) => x.s < 100);
+		return (direct.length ? direct : hits)
 			.sort((a, b) => a.s - b.s)
 			.slice(0, 60)
 			.map((x) => x.c);

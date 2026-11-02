@@ -11,9 +11,11 @@
 		open: boolean;
 		onClose: () => void;
 		onSessionError: (e: unknown) => boolean;
+		/** In the Settings page instead of a dialog. */
+		inline?: boolean;
 	}
 
-	let { open, onClose, onSessionError }: Props = $props();
+	let { open, onClose, onSessionError, inline = false }: Props = $props();
 
 	let token = $state<string | null>(null);
 	let error = $state<string | null>(null);
@@ -34,7 +36,7 @@
 	}
 </script>
 
-<Modal {open} title="Connect an AI assistant" {onClose} width="600px">
+{#snippet content()}
 	<div class="panel">
 		<p class="muted">The assistant can read, edit and compile your projects with your access. Every change is kept in the project history.</p>
 		<div class="row">
@@ -55,7 +57,15 @@
 		<pre>{desktop}</pre>
 		{#if error}<p class="err" role="alert">{error}</p>{/if}
 	</div>
-</Modal>
+{/snippet}
+
+{#if inline}
+	{@render content()}
+{:else}
+	<Modal {open} title="Connect an AI assistant" {onClose} width="600px">
+		{@render content()}
+	</Modal>
+{/if}
 
 <style>
 	.panel {

@@ -11,7 +11,6 @@
 		deleteProject,
 		removeMember,
 		getMe,
-		updateMe,
 		downloadProjectZip,
 		importProjectZip,
 		githubImport,
@@ -36,7 +35,6 @@
 	import Modal from '$lib/components/Modal.svelte';
 	import GithubToken from '$lib/components/GithubToken.svelte';
 	import RepoPicker from '$lib/components/RepoPicker.svelte';
-	import McpDialog from '$lib/components/McpDialog.svelte';
 	import type { GithubRepo } from '$lib/types';
 
 	let projects = $state<Project[]>([]);
@@ -58,9 +56,6 @@
 	let renaming = $state<Project | null>(null);
 	let renameValue = $state('');
 	let deleting = $state<Project | null>(null);
-	let showProfile = $state(false);
-	let showMcp = $state(false);
-	let profileName = $state('');
 	let sortDir = $state<'asc' | 'desc'>('desc');
 	const email = getEmail();
 
@@ -285,14 +280,6 @@
 		}
 	}
 
-	async function saveProfile() {
-		try {
-			me = await updateMe(profileName.trim());
-			showProfile = false;
-		} catch (e) {
-			if (!sessionExpired(e)) error = errMsg(e);
-		}
-	}
 
 	async function run(fn: () => Promise<unknown>) {
 		try {
@@ -445,15 +432,6 @@
 
 	const accountItems = $derived<MenuItem[]>([
 		{ kind: 'heading', label: me?.display_name ? `${me.display_name} · ${email ?? ''}` : (email ?? 'Signed in') },
-		{
-			label: 'Edit profile',
-			icon: 'edit',
-			onSelect: () => {
-				profileName = me?.display_name ?? '';
-				showProfile = true;
-			}
-		},
-		{ label: 'Connect AI assistant (MCP)', icon: 'sparkle', onSelect: () => (showMcp = true) },
 		{ label: 'Settings', icon: 'settings', onSelect: () => goto('/settings') },
 		{ label: 'Sign out', icon: 'logout', onSelect: () => void logout() }
 	]);
@@ -702,7 +680,6 @@
 	{/snippet}
 </Modal>
 
-<McpDialog open={showMcp} onClose={() => (showMcp = false)} onSessionError={sessionExpired} />
 
 <Modal open={copying !== null} title="Make a copy" onClose={() => (copying = null)} width="420px">
 	<form
@@ -771,22 +748,6 @@
 	{/snippet}
 </Modal>
 
-<Modal open={showProfile} title="Your profile" onClose={() => (showProfile = false)} width="420px">
-	<form
-		onsubmit={(e) => {
-			e.preventDefault();
-			void saveProfile();
-		}}
-	>
-		<label for="dname">Display name</label>
-		<input id="dname" class="field" bind:value={profileName} placeholder="Ada Lovelace" maxlength="80" autocomplete="name" />
-		<p class="help">Shown to collaborators in chat, comments, history and live cursors.</p>
-	</form>
-	{#snippet footer()}
-		<button class="btn" onclick={() => (showProfile = false)}>Cancel</button>
-		<button class="btn primary" onclick={() => void saveProfile()}>Save</button>
-	{/snippet}
-</Modal>
 
 <style>
 	.tags-head {

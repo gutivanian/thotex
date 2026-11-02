@@ -29,6 +29,7 @@ pub fn routes() -> Router<AppState> {
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me).patch(update_me))
+        .route("/auth/password", axum::routing::post(change_password))
 }
 
 /// Authenticated user identity extracted from `Authorization: Bearer <token>`.
@@ -313,6 +314,74 @@ async fn update_me(
     me(State(state), auth).await
 }
 
+#[derive(Deserialize)]
+struct ChangePasswordRequest {
+    current_password: String,
+    new_password: String,
+}
+
+/// Change the password. The current one is required (repeated failures are
+/// throttled like sign-in); every other session of the account is signed out,
+/// the one making the request stays.
+async fn change_password(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(body): Json<ChangePasswordRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let key = format!("password:{}", auth.user_id);
+    if login_blocked(&state, &key) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "TOO_MANY_ATTEMPTS",
+            "too many wrong passwords; try again in 15 minutes",
+        ));
+    }
+    validate_password(&body.new_password)?;
+    let wrong = || ApiError::forbidden("WRONG_PASSWORD", "the current password is not correct");
+    if body.current_password.chars().count() > MAX_PASSWORD_CHARS {
+        record_login_failure(&state, &key);
+        return Err(wrong());
+    }
+    let (stored_hash,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id = $1")
+        .bind(auth.user_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    let current = body.current_password.clone();
+    let verified = tokio::task::spawn_blocking(move || verify_password(&current, &stored_hash).is_ok())
+        .await
+        .map_err(|e| ApiError::internal(format!("verification task failed: {e}")))?;
+    if !verified {
+        record_login_failure(&state, &key);
+        return Err(wrong());
+    }
+    clear_login_failures(&state, &key);
+    let new = body.new_password.clone();
+    let new_hash = tokio::task::spawn_blocking(move || hash_password(&new))
+        .await
+        .map_err(|e| ApiError::internal(format!("hashing task failed: {e}")))?
+        .map_err(|e| ApiError::internal(format!("hashing failed: {e}")))?;
+    let keep = bearer_token(&headers).map(sha256_hex).unwrap_or_default();
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(auth.user_id)
+        .bind(&new_hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let others = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
+        .bind(auth.user_id)
+        .bind(&keep)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?
+        .rows_affected();
+    tx.commit().await.map_err(ApiError::internal)?;
+    session_cache::forget_user_except(auth.user_id, &keep);
+    Ok(Json(json!({ "data": { "changed": true, "signed_out_sessions": others } })))
+}
+
 /// Trimmed display name, at most 80 characters; empty means none.
 fn clean_display_name(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
@@ -441,5 +510,13 @@ mod session_cache {
 
     pub fn forget(token_hash: &str) {
         map().lock().unwrap_or_else(|e| e.into_inner()).remove(token_hash);
+    }
+
+    /// Drop every cached session of a user except one (password change).
+    pub fn forget_user_except(user_id: Uuid, keep: &str) {
+        map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|hash, e| e.user_id != user_id || hash == keep);
     }
 }

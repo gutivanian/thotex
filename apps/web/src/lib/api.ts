@@ -186,6 +186,11 @@ export async function updateMe(display_name: string): Promise<Me> {
 	return request<Me>('/api/v1/auth/me', { method: 'PATCH', body: { display_name } });
 }
 
+/** Change the password; other sessions are signed out. */
+export async function changePassword(current_password: string, new_password: string): Promise<{ changed: boolean; signed_out_sessions: number }> {
+	return request('/api/v1/auth/password', { method: 'POST', body: { current_password, new_password } });
+}
+
 // ---- Files ----
 
 export async function listFiles(projectId: string): Promise<ProjectFile[]> {

@@ -1771,7 +1771,7 @@
 		{ label: 'Version control', icon: 'git-branch', onSelect: () => phonePanel('git') },
 		{ label: 'Compile history', icon: 'archive', onSelect: () => phonePanel('builds') },
 		{ kind: 'separator' },
-		{ label: 'Settings', icon: 'settings', onSelect: () => (showSettings = true) },
+		{ label: 'Project settings', icon: 'settings', onSelect: () => (showSettings = true) },
 		{ label: 'All commands', icon: 'search', onSelect: () => (showPalette = true) }
 	]);
 
@@ -1901,7 +1901,7 @@
 		{ label: 'Version control', icon: 'git-branch', onSelect: () => showGitPanel() },
 		{ label: 'GitHub', icon: 'git-branch', onSelect: () => (showGithub = true) },
 		{ kind: 'separator' },
-		{ label: 'Settings', icon: 'settings', onSelect: () => (showSettings = true) }
+		{ label: 'Project settings', icon: 'settings', onSelect: () => (showSettings = true) }
 	]);
 
 	const editMenu = $derived<MenuItem[]>([
@@ -2093,7 +2093,7 @@
 	const accountMenu: MenuItem[] = [
 		{ kind: 'heading', label: email ?? 'Signed in' },
 		{ label: 'All projects', icon: 'grid', onSelect: () => goto('/projects') },
-		{ label: 'Settings', icon: 'settings', onSelect: () => goto('/settings') },
+		{ label: 'Account settings', icon: 'settings', onSelect: () => goto('/settings') },
 		{ label: 'Sign out', icon: 'logout', onSelect: () => void logout() }
 	];
 
@@ -2211,7 +2211,7 @@
 				<button class="rail-btn" class:active={showSide && sideTab === 'builds'} aria-pressed={showSide && sideTab === 'builds'} title="Compile history" aria-label="Compile history" onclick={() => openSide('builds')}><Icon name="archive" size={18} /></button>
 				<span class="rail-grow"></span>
 				<button class="rail-btn" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick={() => (showShortcuts = true)}><Icon name="help" size={18} /></button>
-				<button class="rail-btn" title="Settings" aria-label="Settings" onclick={() => (showSettings = true)}><Icon name="settings" size={18} /></button>
+				<button class="rail-btn" title="Project settings" aria-label="Project settings" onclick={() => (showSettings = true)}><Icon name="settings" size={18} /></button>
 			</nav>
 
 			{#if showSide}
