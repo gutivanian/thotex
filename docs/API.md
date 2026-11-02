@@ -1631,6 +1631,26 @@ All routes are under `/api/v1`, need a session token, and use the usual
   are created, accepted and rejected in the live document (Y.Map
   `suggestions`, see `services/collab/src/suggestions.ts`).
 
+### MCP (AI assistants)
+`POST /mcp` is a Model Context Protocol endpoint (JSON-RPC over streamable
+HTTP, no server streams; tools: list_projects, list_files, read_file,
+edit_file, write_file, delete_file, compile, get_build_log). It accepts two
+kinds of Bearer token:
+- a personal token (`POST /api/v1/git/tokens`) — Claude Code, Claude Desktop;
+- an OAuth access token — remote clients that sign in (Claude.ai custom
+  connectors, MCP Inspector). Without a token, `/mcp` answers 401 with
+  `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource"`.
+
+OAuth 2.1 (MCP authorization spec): `GET /.well-known/oauth-protected-resource`
+(RFC 9728), `GET /.well-known/oauth-authorization-server` (RFC 8414),
+`POST /oauth/register` (RFC 7591; public clients, redirect URIs https or
+http on localhost), the SPA consent page `/oauth/authorize` (signed-in user →
+`POST /api/v1/oauth/approve`, PKCE S256 required, one-time code for 10 min),
+`POST /oauth/token` (form; `authorization_code` with `code_verifier`, or
+`refresh_token`; access 1 h, refresh 30 days, rotated). Codes and tokens are
+stored as SHA-256 hashes. `GET /api/v1/oauth/connections` lists the user's
+connected apps; `DELETE /api/v1/oauth/connections/{client_id}` revokes them.
+
 ### GitHub sync
 The browser sends the user's GitHub token in `X-GitHub-Token` with each
 call; the server never stores it. GitHub failures map to `GITHUB_*` codes

@@ -7,7 +7,18 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { ApiError, changePassword, getMe, githubAppManifest, githubOauthStatus, updateMe, type GithubOauthStatus } from '$lib/api';
+	import {
+		ApiError,
+		changePassword,
+		getMe,
+		githubAppManifest,
+		githubOauthStatus,
+		oauthConnections,
+		oauthRevoke,
+		updateMe,
+		type GithubOauthStatus,
+		type OauthConnection
+	} from '$lib/api';
 	import { clearSession, getToken } from '$lib/auth';
 	import { prefs, savePrefs, setTheme, type ThemeChoice } from '$lib/prefs.svelte';
 	import { EDITOR_THEMES } from '$lib/editorThemes';
@@ -39,6 +50,27 @@
 	let confirmPw = $state('');
 	let pwBusy = $state(false);
 	let pwMsg = $state<{ ok: boolean; text: string } | null>(null);
+
+	// AI assistant: apps connected with sign-in (OAuth)
+	let apps = $state<OauthConnection[] | null>(null);
+	let copied = $state(false);
+	const mcpUrl = $derived(typeof location !== 'undefined' ? `${location.origin}/mcp` : '/mcp');
+
+	async function loadApps() {
+		apps = await oauthConnections().catch((e) => {
+			sessionEnded(e);
+			return [];
+		});
+	}
+
+	async function disconnectApp(id: string) {
+		await oauthRevoke(id).catch((e) => sessionEnded(e));
+		await loadApps();
+	}
+
+	$effect(() => {
+		if (section === 'ai' && apps === null) void loadApps();
+	});
 
 	// GitHub
 	let ghStatus = $state<GithubOauthStatus | null>(null);
@@ -262,7 +294,41 @@
 			{:else if section === 'ai'}
 				<section class="card" aria-labelledby="h-ai">
 					<h2 id="h-ai">AI assistant</h2>
-					<McpDialog inline open={true} onClose={() => {}} onSessionError={sessionEnded} />
+					<div class="sub">
+						<h3>Claude.ai and other apps</h3>
+						<p class="hint">Add a custom connector with this URL, then sign in and allow.</p>
+						<div class="copyrow">
+							<code data-testid="mcp-url">{mcpUrl}</code>
+							<button
+								class="btn"
+								onclick={() => {
+									void navigator.clipboard?.writeText(mcpUrl);
+									copied = true;
+									setTimeout(() => (copied = false), 1500);
+								}}>{copied ? 'Copied' : 'Copy'}</button
+							>
+						</div>
+						<h4>Connected apps</h4>
+						{#if apps === null}
+							<p class="hint">Loading…</p>
+						{:else if apps.length === 0}
+							<p class="hint">None.</p>
+						{:else}
+							<ul class="apps">
+								{#each apps as a (a.client_id)}
+									<li>
+										<span class="app-name">{a.client_name || 'Unnamed app'}</span>
+										<span class="hint">{new Date(a.last_authorized).toLocaleDateString()}</span>
+										<button class="btn" onclick={() => void disconnectApp(a.client_id)}>Disconnect</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+					<div class="sub">
+						<h3>Claude Code and Claude Desktop</h3>
+						<McpDialog inline open={true} onClose={() => {}} onSessionError={sessionEnded} />
+					</div>
 				</section>
 			{:else}
 				<section class="card" aria-labelledby="h-github">
@@ -415,6 +481,53 @@
 	}
 	.start {
 		justify-self: start;
+	}
+	.sub {
+		display: grid;
+		gap: 8px;
+		padding-top: var(--space-3);
+		border-top: 1px solid var(--c-border);
+	}
+	.sub h3 {
+		margin: 0;
+		font-size: 14px;
+		font-weight: 600;
+	}
+	.sub h4 {
+		margin: 8px 0 0;
+		font-size: 13px;
+		font-weight: 600;
+	}
+	.copyrow {
+		display: flex;
+		gap: 8px;
+		align-items: center;
+	}
+	.copyrow code {
+		flex: 1;
+		min-width: 0;
+		padding: 8px 10px;
+		border-radius: 6px;
+		background: var(--c-raised);
+		font: 13px var(--font-mono);
+		overflow-wrap: anywhere;
+	}
+	.apps {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 6px;
+	}
+	.apps li {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+	.app-name {
+		flex: 1;
+		min-width: 0;
+		font-weight: 500;
 	}
 	.hint {
 		margin: 0;

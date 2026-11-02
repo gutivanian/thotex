@@ -48,6 +48,10 @@ async fn user_from(state: &AppState, headers: &HeaderMap) -> Option<Uuid> {
         .strip_prefix("Bearer ")?
         .trim()
         .to_string();
+    // OAuth access tokens (Claude.ai connectors and other signed-in clients).
+    if token.starts_with("thx_at_") {
+        return crate::oauth::user_for_access_token(state, &token).await;
+    }
     let hash = hex::encode(Sha256::digest(token.as_bytes()));
     let row: Option<(Uuid,)> = sqlx::query_as("UPDATE git_tokens SET last_used_at = now() WHERE token_hash = $1 RETURNING user_id")
         .bind(hash)
@@ -64,10 +68,11 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 
 async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let Some(user) = user_from(&state, &headers).await else {
+        // The challenge points OAuth clients at the authorization server.
         return (
             StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer realm=\"ThoTeX MCP\"")],
-            Json(json!({ "code": "UNAUTHORIZED", "message": "send a ThoTeX personal token as a Bearer token" })),
+            [(header::WWW_AUTHENTICATE, crate::oauth::challenge(&headers))],
+            Json(json!({ "code": "UNAUTHORIZED", "message": "sign in (OAuth) or send a ThoTeX personal token as a Bearer token" })),
         )
             .into_response();
     };

@@ -186,6 +186,37 @@ export async function updateMe(display_name: string): Promise<Me> {
 	return request<Me>('/api/v1/auth/me', { method: 'PATCH', body: { display_name } });
 }
 
+// ---- OAuth (MCP clients that sign in, e.g. Claude.ai connectors) ----
+
+export async function oauthClient(client_id: string, redirect_uri: string): Promise<{ client_name: string | null; redirect_ok: boolean }> {
+	return request('/api/v1/oauth/client', { query: { client_id, redirect_uri } });
+}
+
+export async function oauthApprove(body: {
+	client_id: string;
+	redirect_uri: string;
+	code_challenge: string;
+	code_challenge_method?: string;
+	state?: string;
+	scope?: string;
+}): Promise<{ redirect: string }> {
+	return request('/api/v1/oauth/approve', { method: 'POST', body });
+}
+
+export interface OauthConnection {
+	client_id: string;
+	client_name: string | null;
+	last_authorized: string;
+}
+
+export async function oauthConnections(): Promise<OauthConnection[]> {
+	return (await request<{ connections: OauthConnection[] }>('/api/v1/oauth/connections')).connections;
+}
+
+export async function oauthRevoke(client_id: string): Promise<void> {
+	await request(`/api/v1/oauth/connections/${encodeURIComponent(client_id)}`, { method: 'DELETE' });
+}
+
 /** Change the password; other sessions are signed out. */
 export async function changePassword(current_password: string, new_password: string): Promise<{ changed: boolean; signed_out_sessions: number }> {
 	return request('/api/v1/auth/password', { method: 'POST', body: { current_password, new_password } });
