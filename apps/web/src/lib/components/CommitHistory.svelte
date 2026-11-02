@@ -1,8 +1,9 @@
 <!--
 	CommitHistory — History → GitHub (commits on the linked repository) or
 	History → Git (commits in the project's own repository, per branch).
-	Read-only: a commit opens to the files it changed; restoring stays in the
-	ThoTeX tab, and GitHub changes come in with Pull.
+	A commit opens to the files it changed; Restore makes the project's files
+	those of the commit (Git: recorded as a new commit; GitHub: a local change
+	to push).
 -->
 <script lang="ts">
 	import Icon from './Icon.svelte';
@@ -11,8 +12,10 @@
 		getGithubToken,
 		gitCommitFiles,
 		gitCommits,
+		gitRestore,
 		githubCommitFiles,
 		githubCommits,
+		githubRestore,
 		listBranches,
 		type CommitEntry,
 		type CommitFile
@@ -28,9 +31,12 @@
 		onOpenFile: (path: string) => void;
 		/** Open Version control (to connect / link GitHub). */
 		onVersionControl: () => void;
+		canWrite?: boolean;
+		beforeSync?: () => Promise<void>;
+		onRestored?: () => void;
 	}
 
-	let { kind, projectId, refreshKey, filePaths, onOpenFile, onVersionControl }: Props = $props();
+	let { kind, projectId, refreshKey, filePaths, onOpenFile, onVersionControl, canWrite = false, beforeSync, onRestored = () => {} }: Props = $props();
 
 	let commits = $state<CommitEntry[]>([]);
 	let loading = $state(false);
@@ -39,7 +45,10 @@
 	let blocked = $state<'' | 'signin' | 'unlinked'>('');
 	let where = $state('');
 	let branches = $state<string[]>([]);
-	let branch = $state('main');
+	let branch = $state('');
+	let current = $state('');
+	let restoring = $state<string | null>(null);
+	let notice = $state<string | null>(null);
 	let hideAuto = $state(true);
 	let open = $state<string | null>(null);
 	let files = $state<Record<string, CommitFile[] | 'loading' | string>>({});
@@ -75,9 +84,11 @@
 			} else {
 				const [list, r] = await Promise.all([
 					listBranches(projectId).catch(() => []),
-					gitCommits(projectId, branch)
+					gitCommits(projectId, branch || undefined)
 				]);
 				branches = list.map((b) => b.name);
+				current = r.current ?? list.find((b) => b.current)?.name ?? '';
+				if (!branch) branch = r.branch;
 				commits = r.commits;
 			}
 		} catch (e) {
@@ -126,6 +137,27 @@
 		}
 	}
 
+	async function restore(c: CommitEntry) {
+		const short = c.sha.slice(0, 7);
+		const what = kind === 'github' ? 'Push afterwards to record it on GitHub.' : 'The current state is kept as a commit.';
+		if (!confirm(`Restore the whole project to ${short}?\n\n“${c.message}”\n\n${what}`)) return;
+		restoring = c.sha;
+		error = null;
+		notice = null;
+		try {
+			await beforeSync?.();
+			const r = kind === 'github' ? await githubRestore(projectId, c.sha) : await gitRestore(projectId, c.sha);
+			const n = (r.updated?.length ?? 0) + (r.deleted?.length ?? 0);
+			notice = n ? `Restored to ${short}: ${r.updated?.length ?? 0} updated, ${r.deleted?.length ?? 0} deleted.` : `Already the same as ${short}.`;
+			if (n) onRestored();
+			if (kind === 'git') await load();
+		} catch (e) {
+			error = errText(e);
+		} finally {
+			restoring = null;
+		}
+	}
+
 	const STATUS: Record<string, string> = {
 		A: 'added',
 		M: 'changed',
@@ -145,13 +177,14 @@
 	{#if kind === 'git'}
 		<label class="sr-only" for="hist-branch">Branch</label>
 		<select id="hist-branch" class="field sel" bind:value={branch}>
-			{#each branches.length ? branches : ['main'] as b (b)}<option value={b}>{b}</option>{/each}
+			{#each branches.length ? branches : [branch || 'main'] as b (b)}<option value={b}>{b}{b === current ? ' (current)' : ''}</option>{/each}
 		</select>
 		<label class="check"><input type="checkbox" bind:checked={hideAuto} /> Hide automatic</label>
 	{:else if where}
 		<span class="where mono" title={where}>{where}</span>
 	{/if}
 </div>
+{#if notice}<p class="ok" role="status">{notice}</p>{/if}
 <div class="list">
 	{#if loading && commits.length === 0}
 		<p class="hint">Loading…</p>
@@ -203,9 +236,17 @@
 									{/each}
 								</ul>
 							{/if}
-							{#if c.url}
-								<a class="gh" href={c.url} target="_blank" rel="noopener noreferrer">Open on GitHub <Icon name="external" size={12} /></a>
-							{/if}
+							<div class="acts">
+								{#if canWrite && (kind === 'github' || branch === current)}
+									<button class="btn ghost sm" disabled={restoring !== null} onclick={() => void restore(c)}>
+										<Icon name="history" size={13} />
+										{restoring === c.sha ? 'Restoring…' : 'Restore project to this commit'}
+									</button>
+								{/if}
+								{#if c.url}
+									<a class="gh" href={c.url} target="_blank" rel="noopener noreferrer">Open on GitHub <Icon name="external" size={12} /></a>
+								{/if}
+							</div>
 						</div>
 					{/if}
 				</div>
@@ -251,6 +292,25 @@
 		min-height: 0;
 		overflow-y: auto;
 		padding: var(--space-2) 0;
+	}
+	.ok {
+		margin: var(--space-2) var(--space-3) 0;
+		color: var(--c-success);
+		font-size: 13px;
+	}
+	.acts {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+		margin-top: var(--space-2);
+	}
+	.acts .btn.sm {
+		height: 28px;
+		padding: 0 10px;
+		font-size: 12.5px;
+		gap: 6px;
 	}
 	.hint,
 	.err {

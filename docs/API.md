@@ -1025,6 +1025,18 @@ The system MUST validate paths returned from SyncTeX data before opening project
 > `{branch, commits: [{sha, author, date, merge, message}]}` (100 newest;
 > automatic snapshots are titled "Changes from ThoTeX") and
 > `GET /projects/{id}/git/commits/{sha}` → `{sha, files: [{status A|M|D|R, path}]}`.
+> The project's files are the working copy of its **current branch**
+> (`git_state.branch`, `main` by default; migration 015): automatic commits,
+> merges and restores go there, a push to it is merged into the project, and
+> compare / ahead-behind are against it. `GET /branches` → `{current,
+> branches: [{name, commit, date, subject, ahead, behind, current}]}`.
+> `POST /projects/{id}/branches/switch` (editor) `{name}` → `{switched,
+> branch, from, commit, updated, deleted, skipped}`: the current files are
+> committed to the current branch, then replaced by the branch's files.
+> `POST /projects/{id}/git/restore` (editor) `{sha}` → `{restored, commit,
+> updated, deleted, skipped}`: the project's files become the commit's,
+> recorded as "Restore to <sha7>" on the current branch. The current branch
+> cannot be deleted (`PROTECTED_BRANCH`) or merged into itself.
 > The sections below are the original design.
 
 Git operations SHOULD use asynchronous jobs for operations that can take significant time.
@@ -1692,6 +1704,19 @@ call; the server never stores it. GitHub failures map to `GITHUB_*` codes
   deleted, conflicts: [{path, resolution}], conflict_count, skipped}`.
   Text changed on both sides is merged line by line; clashing lines get
   `<<<<<<< ThoTeX` / `=======` / `>>>>>>> GitHub` markers.
+- `GET /projects/{id}/github/branches` → `{current, branches}` (the linked
+  repository's branches, up to 300, current first).
+- `POST /projects/{id}/github/switch` (editor) `{branch, create?, discard?}`:
+  `create` makes the branch on GitHub at the last synced commit and links
+  it (files and unpushed changes stay) → `{switched, created, branch,
+  from}`; otherwise the project's files become the branch head's →
+  `{switched, branch, from, commit, updated, deleted, skipped}`, refused with
+  `LOCAL_CHANGES` (409) while there are unpushed changes unless `discard`
+  (they stay in the file history). `NO_BRANCH` (404), `BRANCH_EXISTS` (409),
+  `NOTHING_TO_BRANCH` (400).
+- `POST /projects/{id}/github/restore` (editor) `{sha}` → `{restored,
+  updated, deleted, skipped}`: the project's files become those of a commit
+  of the linked repository; the result is a local change to push.
 - `POST /projects/import/github` `{repo, branch?, name?}` → 201: the branch
   becomes a new project, linked at its head commit.
 

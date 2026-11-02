@@ -22,9 +22,28 @@
 		onOpenFile?: (path: string) => void;
 		/** Open Version control (connect or link GitHub). */
 		onVersionControl?: () => void;
+		/** GitHub / Git tabs: may restore the project to a commit. */
+		canWrite?: boolean;
+		/** Save pending edits before a restore. */
+		beforeSync?: () => Promise<void>;
+		/** Project files changed (restored to a commit). */
+		onRestored?: () => void;
 	}
 
-	let { projectId, activePath, selectedId, refreshKey, onSelect, onClose, filePaths = [], onOpenFile = () => {}, onVersionControl = () => {} }: Props = $props();
+	let {
+		projectId,
+		activePath,
+		selectedId,
+		refreshKey,
+		onSelect,
+		onClose,
+		filePaths = [],
+		onOpenFile = () => {},
+		onVersionControl = () => {},
+		canWrite = false,
+		beforeSync,
+		onRestored = () => {}
+	}: Props = $props();
 
 	type Kind = 'thotex' | 'github' | 'git';
 	const KIND_KEY = 'thotex_history_tab';
@@ -110,7 +129,7 @@
 		<button role="tab" aria-selected={kind === 'git'} class:active={kind === 'git'} onclick={() => pickKind('git')}>Git</button>
 	</div>
 	{#if kind !== 'thotex'}
-		<CommitHistory {kind} {projectId} refreshKey={refreshKey + commitsKey} {filePaths} {onOpenFile} {onVersionControl} />
+		<CommitHistory {kind} {projectId} refreshKey={refreshKey + commitsKey} {filePaths} {onOpenFile} {onVersionControl} {canWrite} {beforeSync} {onRestored} />
 	{:else}
 	<div class="controls">
 		<div class="seg" role="radiogroup" aria-label="History scope">

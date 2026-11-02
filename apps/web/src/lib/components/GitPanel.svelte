@@ -1,6 +1,7 @@
 <!--
 	GitPanel — clone the project with git, manage personal git tokens, and
-	work with branches (create, compare, merge into the project, delete).
+	work with branches (create, switch the project to one, compare, merge
+	into the project, delete).
 -->
 <script lang="ts">
 	import Modal from './Modal.svelte';
@@ -16,6 +17,7 @@
 		listBranches,
 		listGitTokens,
 		mergeBranch,
+		switchBranch,
 		type Branch,
 		type GitToken
 	} from '$lib/api';
@@ -27,7 +29,7 @@
 		onClose: () => void;
 		/** Save pending edits before a branch operation. */
 		beforeSync?: () => Promise<void>;
-		/** Project files changed (after a merge). */
+		/** Project files changed (after a merge or a switch). */
 		onMerged: () => void;
 		onSessionError: (e: unknown) => boolean;
 		/** Inside the Version control side panel instead of a dialog. */
@@ -85,6 +87,20 @@
 		}
 	});
 
+	const current = $derived(branches.find((b) => b.current)?.name ?? 'main');
+
+	function doSwitch(name: string) {
+		void act('switch', async () => {
+			if (!confirm(`Switch the project to ${name}?\n\nYour current files are saved on ${current} first.`)) return;
+			await beforeSync?.();
+			const r = await switchBranch(projectId, name);
+			notice = r.switched ? `On ${name}: ${r.updated?.length ?? 0} updated, ${r.deleted?.length ?? 0} deleted.` : `Already on ${name}.`;
+			if (compare?.name === name) compare = null;
+			if (r.switched) onMerged();
+			branches = await listBranches(projectId);
+		});
+	}
+
 	const STATUS: Record<string, string> = { A: 'added', M: 'changed', D: 'deleted', R: 'renamed', C: 'copied' };
 </script>
 
@@ -117,17 +133,18 @@
 			<ul class="list branches">
 				{#each branches as b (b.name)}
 					<li>
-						<span class="name">{b.name}{#if b.name === 'main'} <span class="pill muted">project</span>{/if}</span>
-						{#if b.name !== 'main'}
+						<span class="name">{b.name}{#if b.name === current} <span class="pill muted">current</span>{/if}</span>
+						{#if b.name !== current}
 							<span class="muted" data-testid="ahead-behind">{b.ahead} ahead · {b.behind} behind</span>
 							<button class="btn ghost" disabled={busy !== ''} onclick={() => void act('compare', async () => { const c = await compareBranch(projectId, b.name); compare = { name: b.name, changes: c.changes }; })}>Compare</button>
 							{#if canWrite}
+								<button class="btn ghost" disabled={busy !== ''} onclick={() => doSwitch(b.name)}>Switch</button>
 								<button
 									class="btn ghost"
 									disabled={busy !== '' || b.ahead === 0}
 									onclick={() =>
 										void act('merge', async () => {
-											if (!confirm(`Merge ${b.name} into the project?`)) return;
+											if (!confirm(`Merge ${b.name} into ${current}?`)) return;
 											await beforeSync?.();
 											const r = await mergeBranch(projectId, b.name);
 											notice = r.merged

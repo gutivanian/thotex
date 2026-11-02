@@ -62,6 +62,9 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/{id}/github/commits", get(commits))
         .route("/projects/{id}/github/commits/{sha}", get(commit_files))
         .route("/projects/{id}/github/pull", post(pull))
+        .route("/projects/{id}/github/branches", get(branches))
+        .route("/projects/{id}/github/switch", post(switch_branch))
+        .route("/projects/{id}/github/restore", post(restore_commit))
 }
 
 // ---- Sign in with GitHub (GitHub App, or an OAuth app) ----
@@ -1362,6 +1365,162 @@ async fn pull(
         "conflict_count": clashes,
         "skipped": skipped,
     } })))
+}
+
+/// Branches of the linked repository (the one the project is on first).
+async fn branches(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    require_read(&state, auth.user_id, project_id).await?;
+    let link = require_link(&state, project_id).await?;
+    let gh = token_from(&headers)?;
+    let mut names: Vec<String> = Vec::new();
+    for page in 1..=3 {
+        let list = gh.get(&format!("/repos/{}/branches?per_page=100&page={page}", link.repo)).await?;
+        let batch: Vec<String> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["name"].as_str().map(str::to_string))
+            .collect();
+        let done = batch.len() < 100;
+        names.extend(batch);
+        if done {
+            break;
+        }
+    }
+    names.sort_by_key(|n| (n != &link.branch, n.to_lowercase()));
+    if !names.contains(&link.branch) {
+        // The linked branch has no commits yet.
+        names.insert(0, link.branch.clone());
+    }
+    Ok(Json(json!({ "data": { "current": link.branch, "branches": names } })))
+}
+
+#[derive(Deserialize)]
+struct SwitchRequest {
+    branch: String,
+    /// Create the branch on GitHub from the last synced commit; the
+    /// project's files (and unpushed changes) stay as they are.
+    #[serde(default)]
+    create: bool,
+    /// Switch even with unpushed changes (they stay in the file history).
+    #[serde(default)]
+    discard: bool,
+}
+
+/// Switch the project to another branch of the linked repository.
+async fn switch_branch(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<SwitchRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_write(&state, auth.user_id, project_id).await?;
+    let branch = valid_branch(&body.branch)?;
+    let gh = token_from(&headers)?;
+    let _guard = SyncGuard::take(project_id)?;
+    let link = require_link(&state, project_id).await?;
+    if branch == link.branch {
+        return Ok(Json(json!({ "data": { "switched": false, "branch": branch } })));
+    }
+    if body.create {
+        let Some(base) = link.base_commit.as_deref() else {
+            return Err(ApiError::bad_request("NOTHING_TO_BRANCH", "push the project to GitHub first"));
+        };
+        let (status, v) = gh
+            .call(
+                reqwest::Method::POST,
+                &format!("/repos/{}/git/refs", link.repo),
+                Some(&json!({ "ref": format!("refs/heads/{branch}"), "sha": base })),
+            )
+            .await?;
+        match status {
+            200 | 201 => {}
+            422 => return Err(ApiError::conflict("BRANCH_EXISTS", "that branch already exists on GitHub")),
+            _ => return Err(gh_error(status, &v, None)),
+        }
+        sqlx::query("UPDATE github_links SET branch = $2 WHERE project_id = $1")
+            .bind(project_id)
+            .bind(&branch)
+            .execute(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+        return Ok(Json(json!({ "data": { "switched": true, "created": true, "branch": branch, "from": link.branch } })));
+    }
+    let Some(head) = gh.head(&link.repo, &branch).await? else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "NO_BRANCH", "no such branch on GitHub"));
+    };
+    if !body.discard {
+        let local = local_files(&state, project_id).await?;
+        let base = base_files(&state, project_id).await?;
+        let (changed, deleted) = local_changes(&local, &base);
+        if !changed.is_empty() || !deleted.is_empty() {
+            return Err(ApiError::conflict(
+                "LOCAL_CHANGES",
+                format!("{} unpushed change(s); push them first or switch anyway", changed.len() + deleted.len()),
+            ));
+        }
+    }
+    let (_, tree) = gh.tree(&link.repo, &head).await?;
+    let unpacked = gh.contents(&link.repo, &head).await?;
+    let mut out = crate::git::replace_project_files(&state, project_id, auth.user_id, stored_bytes(unpacked.files), &branch).await?;
+    let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query("UPDATE github_links SET branch = $2 WHERE project_id = $1")
+        .bind(project_id)
+        .bind(&branch)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    save_base(&mut tx, project_id, &head, &tree).await?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    out["switched"] = json!(true);
+    out["branch"] = json!(branch);
+    out["from"] = json!(link.branch);
+    out["commit"] = json!(head);
+    Ok(Json(json!({ "data": out })))
+}
+
+fn stored_bytes(files: Vec<(String, Stored)>) -> Vec<(String, Vec<u8>)> {
+    files
+        .into_iter()
+        .map(|(p, s)| {
+            let data = match s {
+                Stored::Text(t) => t.into_bytes(),
+                Stored::Binary(b) => b,
+            };
+            (p, data)
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct RestoreRequest {
+    sha: String,
+}
+
+/// Restore the project's files to a commit of the linked repository. The
+/// result is an ordinary local change: push it to record it on GitHub.
+async fn restore_commit(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(body): Json<RestoreRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_write(&state, auth.user_id, project_id).await?;
+    crate::git::valid_sha(&body.sha)?;
+    let gh = token_from(&headers)?;
+    let _guard = SyncGuard::take(project_id)?;
+    let link = require_link(&state, project_id).await?;
+    let unpacked = gh.contents(&link.repo, &body.sha).await?;
+    let mut out = crate::git::replace_project_files(&state, project_id, auth.user_id, stored_bytes(unpacked.files), "GitHub").await?;
+    out["restored"] = json!(body.sha);
+    Ok(Json(json!({ "data": out })))
 }
 
 #[derive(Deserialize)]

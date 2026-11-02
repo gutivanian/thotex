@@ -6,14 +6,17 @@
 //! Authentication is HTTP Basic with a personal git token as the password
 //! (any user name); members may fetch, editors and the owner may push.
 //!
-//! The project files are the truth. Before a fetch they are written to
-//! `main` as a commit (only when the tree changed). A push to `main` is
-//! merged into the project three-way against the last synced commit
-//! (`git_state`), like a GitHub pull: a side that did not change takes the
-//! other side's version; text changed on both sides is merged line by line,
-//! clashing lines getting `<<<<<<< ThoTeX` / `>>>>>>> Git` markers. Other
-//! branches are stored as pushed; the API lists, creates, compares, deletes
-//! and merges them into the project.
+//! The project files are the truth: they are the working copy of the
+//! project's current branch (`git_state.branch`, `main` by default). Before
+//! a fetch they are written to that branch as a commit (only when the tree
+//! changed). A push to the current branch is merged into the project
+//! three-way against the last synced commit (`git_state`), like a GitHub
+//! pull: a side that did not change takes the other side's version; text
+//! changed on both sides is merged line by line, clashing lines getting
+//! `<<<<<<< ThoTeX` / `>>>>>>> Git` markers. Other branches are stored as
+//! pushed; the API lists, creates, compares, deletes and merges them into
+//! the project, switches the project to one of them, and restores the
+//! project to any commit.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -73,6 +76,8 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/{id}/branches", get(list_branches).post(create_branch).delete(delete_branch))
         .route("/projects/{id}/branches/compare", get(compare_branch))
         .route("/projects/{id}/branches/merge", post(merge_branch))
+        .route("/projects/{id}/branches/switch", post(switch_branch))
+        .route("/projects/{id}/git/restore", post(restore_commit))
         .route("/projects/{id}/git/commits", get(list_commits))
         .route("/projects/{id}/git/commits/{sha}", get(commit_changes))
 }
@@ -288,35 +293,41 @@ async fn commit_files(repo: &PathBuf, commit: &str) -> Result<Vec<(String, Vec<u
     Ok(files)
 }
 
-/// Write the project files to `main` when they differ from it. Returns the
-/// head of `main` afterwards (None for a project with no files and no commits).
+/// The current branch's head after an export, and its name.
+struct Exported {
+    head: Option<String>,
+    branch: String,
+}
+
+/// Write the project files to the current branch when they differ from it.
+/// `head` is None for a project with no files and no commits.
 async fn export(
     state: &AppState,
     project_id: Uuid,
     repo: &PathBuf,
     merge_parent: Option<&str>,
     message: &str,
-) -> Result<Option<String>, ApiError> {
+) -> Result<Exported, ApiError> {
     // Unchanged since the last export: nothing to read or write. Every git
     // request (clone and fetch make two) passes here, and reading all files
     // from a remote database costs seconds.
-    let (fp, last_fp, last_commit) = files_fingerprint(state, project_id).await?;
-    let head = rev(repo, "refs/heads/main").await;
+    let (fp, last_fp, last_commit, branch) = files_fingerprint(state, project_id).await?;
+    let head = rev(repo, &format!("refs/heads/{branch}")).await;
     if merge_parent.is_none() && head.is_some() && last_fp.as_deref() == Some(fp.as_str()) && last_commit == head {
-        return Ok(head);
+        return Ok(Exported { head, branch });
     }
     let files = project_files(state, project_id).await?;
-    let head_tree = rev(repo, "refs/heads/main^{tree}").await;
+    let head_tree = rev(repo, &format!("refs/heads/{branch}^{{tree}}")).await;
     let tree = files_tree(&files);
     if merge_parent.is_none() && (head_tree.as_deref() == Some(tree.as_str()) || (head.is_none() && files.is_empty())) {
         save_synced(state, project_id, head.as_deref(), Some(&fp)).await?;
-        return Ok(head);
+        return Ok(Exported { head, branch });
     }
     let now = chrono::Utc::now().timestamp();
     let mut stream: Vec<u8> = Vec::new();
     stream.extend_from_slice(
         format!(
-            "commit refs/heads/main\ncommitter ThoTeX <noreply@thotex> {now} +0000\ndata {}\n{message}\n",
+            "commit refs/heads/{branch}\ncommitter ThoTeX <noreply@thotex> {now} +0000\ndata {}\n{message}\n",
             message.len()
         )
         .as_bytes(),
@@ -336,20 +347,21 @@ async fn export(
     run(repo, &["fast-import", "--quiet", "--done"], Some([stream, b"done\n".to_vec()].concat()))
         .await
         .map_err(internal)?;
-    let new_head = rev(repo, "refs/heads/main").await;
+    let new_head = rev(repo, &format!("refs/heads/{branch}")).await;
     // `fp` was taken before the files were read: if they changed in between,
     // the next request sees a different fingerprint and exports again.
     save_synced(state, project_id, new_head.as_deref(), Some(&fp)).await?;
-    Ok(new_head)
+    Ok(Exported { head: new_head, branch })
 }
 
 /// Fingerprint of the project's files (computed in the database, so no file
-/// content travels), plus the fingerprint and commit stored at the last export.
-async fn files_fingerprint(state: &AppState, project_id: Uuid) -> Result<(String, Option<String>, Option<String>), ApiError> {
+/// content travels), plus the fingerprint and commit stored at the last
+/// export and the current branch.
+async fn files_fingerprint(state: &AppState, project_id: Uuid) -> Result<(String, Option<String>, Option<String>, String), ApiError> {
     sqlx::query_as(
         "SELECT (SELECT md5(coalesce(string_agg(path || ':' || md5(content) || ':' || coalesce(md5(content_bytes), ''), '/' ORDER BY path), ''))
                    FROM files WHERE project_id = $1),
-                g.files_fp, g.synced_commit
+                g.files_fp, g.synced_commit, coalesce(g.branch, 'main')
          FROM (SELECT 1) one LEFT JOIN git_state g ON g.project_id = $1",
     )
     .bind(project_id)
@@ -527,9 +539,9 @@ async fn merge_into_project(
     }))
 }
 
-/// After a push: merge a new `main` into the project.
-async fn import_main(state: &AppState, project_id: Uuid, actor: Uuid, repo: &PathBuf) -> Result<(), ApiError> {
-    let Some(head) = rev(repo, "refs/heads/main").await else { return Ok(()) };
+/// After a push: merge the current branch's new head into the project.
+async fn import_branch(state: &AppState, project_id: Uuid, actor: Uuid, repo: &PathBuf, branch: &str) -> Result<(), ApiError> {
+    let Some(head) = rev(repo, &format!("refs/heads/{branch}")).await else { return Ok(()) };
     let base_commit = synced(state, project_id).await?;
     if base_commit.as_deref() == Some(head.as_str()) {
         return Ok(());
@@ -618,11 +630,11 @@ async fn smart(
     let lock = lock_for(project_id);
     let _guard = lock.lock().await;
     // The repository shows the project as it is now.
-    if let Err(e) = export(&state, project_id, &repo, None, "Changes from ThoTeX").await {
-        let _ = e;
-        return plain(StatusCode::INTERNAL_SERVER_ERROR, "could not prepare the repository");
-    }
-    let main_before = rev(&repo, "refs/heads/main").await;
+    let branch = match export(&state, project_id, &repo, None, "Changes from ThoTeX").await {
+        Ok(e) => e.branch,
+        Err(_) => return plain(StatusCode::INTERNAL_SERVER_ERROR, "could not prepare the repository"),
+    };
+    let head_before = rev(&repo, &format!("refs/heads/{branch}")).await;
 
     let mut cmd = git_cmd(None);
     cmd.arg("http-backend")
@@ -688,11 +700,11 @@ async fn smart(
         return plain(StatusCode::INTERNAL_SERVER_ERROR, "git failed");
     }
 
-    // A push to main is merged into the project.
+    // A push to the current branch is merged into the project.
     if rest == "git-receive-pack" {
-        let main_after = rev(&repo, "refs/heads/main").await;
-        if main_after != main_before {
-            if let Err(e) = import_main(&state, project_id, user_id, &repo).await {
+        let head_after = rev(&repo, &format!("refs/heads/{branch}")).await;
+        if head_after != head_before {
+            if let Err(e) = import_branch(&state, project_id, user_id, &repo, &branch).await {
                 let _ = e;
                 eprintln!("git: import of {project_id} failed");
             }
@@ -849,7 +861,7 @@ async fn list_branches(State(state): State<AppState>, auth: AuthUser, Path(proje
     require_read(&state, auth.user_id, project_id).await?;
     let (repo, lock) = prepared(&state, project_id).await?;
     let _g = lock.lock().await;
-    export(&state, project_id, &repo, None, "Changes from ThoTeX").await?;
+    let current = export(&state, project_id, &repo, None, "Changes from ThoTeX").await?.branch;
     let out = run(
         &repo,
         &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)%00%(objectname)%00%(committerdate:iso-strict)%00%(subject)", "refs/heads"],
@@ -865,17 +877,17 @@ async fn list_branches(State(state): State<AppState>, auth: AuthUser, Path(proje
         }
         let (name, sha, date, subject) = (parts[0], parts[1], parts[2], parts[3]);
         let (mut ahead, mut behind) = (0u64, 0u64);
-        if name != "main" {
-            if let Ok(c) = run(&repo, &["rev-list", "--left-right", "--count", &format!("main...{sha}")], None).await {
+        if name != current {
+            if let Ok(c) = run(&repo, &["rev-list", "--left-right", "--count", &format!("refs/heads/{current}...{sha}")], None).await {
                 let s = String::from_utf8_lossy(&c);
                 let mut it = s.split_whitespace();
                 behind = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
                 ahead = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
             }
         }
-        list.push(json!({ "name": name, "commit": sha, "date": date, "subject": subject, "ahead": ahead, "behind": behind }));
+        list.push(json!({ "name": name, "commit": sha, "date": date, "subject": subject, "ahead": ahead, "behind": behind, "current": name == current }));
     }
-    Ok(Json(json!({ "data": { "branches": list } })))
+    Ok(Json(json!({ "data": { "current": current, "branches": list } })))
 }
 
 #[derive(Deserialize)]
@@ -896,12 +908,12 @@ async fn create_branch(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     require_write(&state, auth.user_id, project_id).await?;
     let name = valid_branch(&body.name)?;
-    if name == "main" || name == "HEAD" {
-        return Err(ApiError::conflict("BRANCH_EXISTS", "that branch already exists"));
+    if name == "HEAD" {
+        return Err(ApiError::bad_request("INVALID_BRANCH", "invalid branch name"));
     }
     let (repo, lock) = prepared(&state, project_id).await?;
     let _g = lock.lock().await;
-    let Some(head) = export(&state, project_id, &repo, None, "Changes from ThoTeX").await? else {
+    let Some(head) = export(&state, project_id, &repo, None, "Changes from ThoTeX").await?.head else {
         return Err(ApiError::bad_request("EMPTY_PROJECT", "the project has no files yet"));
     };
     if rev(&repo, &format!("refs/heads/{name}")).await.is_some() {
@@ -921,11 +933,11 @@ async fn delete_branch(
 ) -> Result<Json<Value>, ApiError> {
     require_write(&state, auth.user_id, project_id).await?;
     let name = valid_branch(&q.name)?;
-    if name == "main" {
-        return Err(ApiError::bad_request("PROTECTED_BRANCH", "main holds the project and cannot be deleted"));
-    }
     let (repo, lock) = prepared(&state, project_id).await?;
     let _g = lock.lock().await;
+    if name == current_branch(&state, project_id).await? {
+        return Err(ApiError::bad_request("PROTECTED_BRANCH", "the project is on this branch; switch to another branch first"));
+    }
     if rev(&repo, &format!("refs/heads/{name}")).await.is_none() {
         return Err(ApiError::not_found("branch"));
     }
@@ -933,7 +945,7 @@ async fn delete_branch(
     Ok(Json(json!({ "data": { "deleted": name } })))
 }
 
-/// Files that differ between the project (main) and a branch.
+/// Files that differ between the project (its current branch) and a branch.
 async fn compare_branch(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -944,11 +956,11 @@ async fn compare_branch(
     let name = valid_branch(&q.name)?;
     let (repo, lock) = prepared(&state, project_id).await?;
     let _g = lock.lock().await;
-    export(&state, project_id, &repo, None, "Changes from ThoTeX").await?;
+    let current = export(&state, project_id, &repo, None, "Changes from ThoTeX").await?.branch;
     if rev(&repo, &format!("refs/heads/{name}")).await.is_none() {
         return Err(ApiError::not_found("branch"));
     }
-    let out = run(&repo, &["diff", "--name-status", "-z", &format!("main...refs/heads/{name}")], None)
+    let out = run(&repo, &["diff", "--name-status", "-z", &format!("refs/heads/{current}...refs/heads/{name}")], None)
         .await
         .map_err(internal)?;
     let fields: Vec<String> = out
@@ -984,16 +996,17 @@ async fn list_commits(
     Query(q): Query<CommitsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     require_read(&state, auth.user_id, project_id).await?;
-    let name = match q.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
-        Some(b) => valid_branch(b)?,
-        None => "main".to_string(),
+    let asked = match q.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        Some(b) => Some(valid_branch(b)?),
+        None => None,
     };
     let (repo, lock) = prepared(&state, project_id).await?;
     let _g = lock.lock().await;
-    export(&state, project_id, &repo, None, "Changes from ThoTeX").await?;
+    let current = export(&state, project_id, &repo, None, "Changes from ThoTeX").await?.branch;
+    let name = asked.unwrap_or_else(|| current.clone());
     if rev(&repo, &format!("refs/heads/{name}")).await.is_none() {
         // A project with no files has no commits yet.
-        if name == "main" {
+        if name == current {
             return Ok(Json(json!({ "data": { "branch": name, "commits": [] } })));
         }
         return Err(ApiError::not_found("branch"));
@@ -1021,7 +1034,7 @@ async fn list_commits(
             })
         })
         .collect();
-    Ok(Json(json!({ "data": { "branch": name, "commits": commits } })))
+    Ok(Json(json!({ "data": { "branch": name, "current": current, "commits": commits } })))
 }
 
 /// Files a commit changed (against its first parent).
@@ -1061,7 +1074,7 @@ async fn commit_changes(
 }
 
 /// Merge a branch into the project (three-way against the merge base) and
-/// record a merge commit on main.
+/// record a merge commit on the current branch.
 async fn merge_branch(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1070,16 +1083,16 @@ async fn merge_branch(
 ) -> Result<Json<Value>, ApiError> {
     require_write(&state, auth.user_id, project_id).await?;
     let name = valid_branch(&body.name)?;
-    if name == "main" {
-        return Err(ApiError::bad_request("INVALID_BRANCH", "pick a branch other than main"));
-    }
     let (repo, lock) = prepared(&state, project_id).await?;
     let _g = lock.lock().await;
-    export(&state, project_id, &repo, None, "Changes from ThoTeX").await?;
+    let current = export(&state, project_id, &repo, None, "Changes from ThoTeX").await?.branch;
+    if name == current {
+        return Err(ApiError::bad_request("INVALID_BRANCH", "the project is already on this branch"));
+    }
     let Some(tip) = rev(&repo, &format!("refs/heads/{name}")).await else {
         return Err(ApiError::not_found("branch"));
     };
-    let base = run(&repo, &["merge-base", "main", &tip], None)
+    let base = run(&repo, &["merge-base", &format!("refs/heads/{current}"), &tip], None)
         .await
         .map(|o| String::from_utf8_lossy(&o).trim().to_string())
         .ok();
@@ -1092,9 +1105,113 @@ async fn merge_branch(
     };
     let theirs = commit_files(&repo, &tip).await.map_err(internal)?;
     let summary = merge_into_project(&state, project_id, auth.user_id, base_files, theirs, &name).await?;
-    let commit = export(&state, project_id, &repo, Some(tip.as_str()), &format!("Merge branch '{name}'")).await?;
+    let commit = export(&state, project_id, &repo, Some(tip.as_str()), &format!("Merge branch '{name}'")).await?.head;
     let mut out = summary;
     out["merged"] = json!(true);
+    out["commit"] = json!(commit);
+    Ok(Json(json!({ "data": out })))
+}
+
+async fn current_branch(state: &AppState, project_id: Uuid) -> Result<String, ApiError> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT branch FROM git_state WHERE project_id = $1")
+        .bind(project_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(row.map_or_else(|| "main".to_string(), |(b,)| b))
+}
+
+/// Make the project's files exactly `target` (writes, creations and
+/// deletions; every change is kept in the file history). Returns the same
+/// summary as a merge.
+pub(crate) async fn replace_project_files(
+    state: &AppState,
+    project_id: Uuid,
+    actor: Uuid,
+    target: Vec<(String, Vec<u8>)>,
+    label: &str,
+) -> Result<Value, ApiError> {
+    // With the current files as the base, every difference is "changed only
+    // on their side" and is applied as is.
+    let current = project_files(state, project_id).await?;
+    merge_into_project(state, project_id, actor, current, target, label).await
+}
+
+/// Switch the project to another branch: the current files are committed
+/// to the current branch first, then replaced by the branch's files.
+async fn switch_branch(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    Json(body): Json<BranchBody>,
+) -> Result<Json<Value>, ApiError> {
+    require_write(&state, auth.user_id, project_id).await?;
+    let name = valid_branch(&body.name)?;
+    let (repo, lock) = prepared(&state, project_id).await?;
+    let _g = lock.lock().await;
+    let current = export(&state, project_id, &repo, None, "Changes from ThoTeX").await?.branch;
+    if name == current {
+        return Ok(Json(json!({ "data": { "switched": false, "branch": name } })));
+    }
+    let Some(tip) = rev(&repo, &format!("refs/heads/{name}")).await else {
+        return Err(ApiError::not_found("branch"));
+    };
+    let files = commit_files(&repo, &tip).await.map_err(internal)?;
+    let mut out = replace_project_files(&state, project_id, auth.user_id, files, &name).await?;
+    // Unknown fingerprint: the next export compares the files in full (and
+    // commits anything that could not be written, so nothing is lost).
+    sqlx::query(
+        "INSERT INTO git_state (project_id, synced_commit, files_fp, branch, updated_at) VALUES ($1, $2, NULL, $3, now())
+         ON CONFLICT (project_id) DO UPDATE SET synced_commit = EXCLUDED.synced_commit, files_fp = NULL, branch = EXCLUDED.branch, updated_at = now()",
+    )
+    .bind(project_id)
+    .bind(&tip)
+    .bind(&name)
+    .execute(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    // Clones check out the branch the project is on.
+    let _ = run(&repo, &["symbolic-ref", "HEAD", &format!("refs/heads/{name}")], None).await;
+    out["switched"] = json!(true);
+    out["branch"] = json!(name);
+    out["from"] = json!(current);
+    out["commit"] = json!(tip);
+    Ok(Json(json!({ "data": out })))
+}
+
+#[derive(Deserialize)]
+struct RestoreBody {
+    sha: String,
+}
+
+pub(crate) fn valid_sha(sha: &str) -> Result<(), ApiError> {
+    if (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request("INVALID_COMMIT", "invalid commit id"))
+    }
+}
+
+/// Restore the project to the files of a commit, recorded as a new commit
+/// on the current branch (the state before it stays in history).
+async fn restore_commit(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    Json(body): Json<RestoreBody>,
+) -> Result<Json<Value>, ApiError> {
+    require_write(&state, auth.user_id, project_id).await?;
+    valid_sha(&body.sha)?;
+    let (repo, lock) = prepared(&state, project_id).await?;
+    let _g = lock.lock().await;
+    export(&state, project_id, &repo, None, "Changes from ThoTeX").await?;
+    let Some(full) = rev(&repo, &format!("{}^{{commit}}", body.sha)).await else {
+        return Err(ApiError::not_found("commit"));
+    };
+    let files = commit_files(&repo, &full).await.map_err(internal)?;
+    let mut out = replace_project_files(&state, project_id, auth.user_id, files, "Git").await?;
+    let commit = export(&state, project_id, &repo, None, &format!("Restore to {}", &full[..7])).await?.head;
+    out["restored"] = json!(full);
     out["commit"] = json!(commit);
     Ok(Json(json!({ "data": out })))
 }

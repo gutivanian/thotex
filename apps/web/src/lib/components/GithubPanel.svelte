@@ -1,6 +1,7 @@
 <!--
 	GithubPanel — GitHub sync for one project: link a repository (owner),
-	push the project as a commit, pull commits back, unlink.
+	switch or create a branch, push the project as a commit, pull commits
+	back, unlink.
 -->
 <script lang="ts">
 	import Modal from './Modal.svelte';
@@ -9,13 +10,16 @@
 	import {
 		ApiError,
 		getGithubToken,
+		githubBranches,
 		githubLink,
 		githubPull,
 		githubPush,
 		githubRepos,
 		githubStatus,
+		githubSwitch,
 		githubUnlink
 	} from '$lib/api';
+	import type { SwitchResult } from '$lib/api';
 	import type { GithubRepo, GithubStatus, PullResult } from '$lib/types';
 
 	interface Props {
@@ -40,7 +44,8 @@
 	let token = $state<string | null>(getGithubToken());
 	let status = $state<GithubStatus | null>(null);
 	let loading = $state(false);
-	let busy = $state<'' | 'link' | 'push' | 'pull' | 'unlink'>('');
+	let busy = $state<'' | 'link' | 'push' | 'pull' | 'unlink' | 'branch'>('');
+	let ghBranches = $state<string[]>([]);
 	let error = $state<string | null>(null);
 	let notice = $state<string | null>(null);
 	let pullResult = $state<PullResult | null>(null);
@@ -70,6 +75,10 @@
 		error = null;
 		try {
 			status = await githubStatus(projectId);
+			if (status.linked && token) {
+				const cur = status.branch ?? '';
+				ghBranches = (await githubBranches(projectId).catch(() => ({ branches: [cur] }))).branches;
+			}
 			if (!status.linked && token && isOwner) {
 				const r = await githubRepos();
 				repos = r.repos;
@@ -148,6 +157,49 @@
 		}
 	}
 
+	const NEW_BRANCH = '\u0000new';
+
+	async function pickBranch(sel: HTMLSelectElement) {
+		const cur = status?.branch ?? '';
+		const v = sel.value;
+		sel.value = cur;
+		if (!v || v === cur) return;
+		let name = v;
+		let create = false;
+		if (v === NEW_BRANCH) {
+			const typed = prompt(`New branch on GitHub, from the last sync of ${cur}:`)?.trim();
+			if (!typed) return;
+			name = typed;
+			create = true;
+		} else if (!confirm(`Switch the project to ${name}?\n\nThe project's files become those of ${name} on GitHub.`)) {
+			return;
+		}
+		busy = 'branch';
+		error = null;
+		notice = null;
+		pullResult = null;
+		try {
+			await beforeSync?.();
+			let r: SwitchResult;
+			try {
+				r = await githubSwitch(projectId, name, { create });
+			} catch (e) {
+				if (!(e instanceof ApiError && e.code === 'LOCAL_CHANGES')) throw e;
+				if (!confirm(`${e.message}.\n\nSwitch anyway? The changes stay in File history but are not pushed.`)) return;
+				r = await githubSwitch(projectId, name, { discard: true });
+			}
+			notice = r.created
+				? `Created ${name} on GitHub. Push to send your changes there.`
+				: `On ${name}: ${r.updated?.length ?? 0} updated, ${r.deleted?.length ?? 0} deleted.`;
+			if (r.switched && !r.created) onPulled({ pulled: true, commit: r.commit ?? undefined, updated: r.updated, deleted: r.deleted });
+			await refresh();
+		} catch (e) {
+			handle(e);
+		} finally {
+			busy = '';
+		}
+	}
+
 	async function doUnlink() {
 		busy = 'unlink';
 		error = null;
@@ -182,7 +234,20 @@
 			<dl class="facts">
 				<div>
 					<dt>Repository</dt>
-					<dd><a href={`https://github.com/${status.repo}/tree/${status.branch}`} target="_blank" rel="noopener noreferrer">{status.repo}</a> · {status.branch}</dd>
+					<dd><a href={`https://github.com/${status.repo}/tree/${status.branch}`} target="_blank" rel="noopener noreferrer">{status.repo}</a></dd>
+				</div>
+				<div>
+					<dt>Branch</dt>
+					<dd>
+						{#if canWrite && token}
+							<select class="field branch-sel" aria-label="GitHub branch" value={status.branch} disabled={busy !== ''} onchange={(e) => void pickBranch(e.currentTarget)}>
+								{#each ghBranches.length ? ghBranches : [status.branch ?? ''] as b (b)}<option value={b}>{b}</option>{/each}
+								<option value={NEW_BRANCH}>New branch…</option>
+							</select>
+						{:else}
+							{status.branch}
+						{/if}
+					</dd>
 				</div>
 				<div>
 					<dt>Last sync</dt>
@@ -306,6 +371,11 @@
 	}
 	.facts a {
 		color: var(--c-primary-text);
+	}
+	.branch-sel {
+		height: 28px;
+		padding: 0 8px;
+		max-width: 100%;
 	}
 	.actions,
 	.push {

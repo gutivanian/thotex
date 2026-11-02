@@ -772,7 +772,27 @@ export async function githubCommitFiles(projectId: string, sha: string): Promise
 	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/commits/${encodeURIComponent(sha)}`, { headers: await ghHeaders() });
 }
 
-export async function gitCommits(projectId: string, branch?: string): Promise<{ branch: string; commits: CommitEntry[] }> {
+export async function githubBranches(projectId: string): Promise<{ current: string; branches: string[] }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/branches`, { headers: await ghHeaders() });
+}
+
+export async function githubSwitch(projectId: string, branch: string, opts: { create?: boolean; discard?: boolean } = {}): Promise<SwitchResult> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/switch`, {
+		method: 'POST',
+		body: { branch, ...opts },
+		headers: await ghHeaders()
+	});
+}
+
+export async function githubRestore(projectId: string, sha: string): Promise<SwitchResult> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/restore`, {
+		method: 'POST',
+		body: { sha },
+		headers: await ghHeaders()
+	});
+}
+
+export async function gitCommits(projectId: string, branch?: string): Promise<{ branch: string; current?: string; commits: CommitEntry[] }> {
 	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/git/commits`, { query: branch ? { branch } : {} });
 }
 
@@ -855,6 +875,8 @@ export interface Branch {
 	subject: string;
 	ahead: number;
 	behind: number;
+	/** The project is on this branch. */
+	current?: boolean;
 }
 
 export async function listGitTokens(): Promise<GitToken[]> {
@@ -891,6 +913,27 @@ export async function compareBranch(projectId: string, name: string): Promise<{ 
 
 export async function mergeBranch(projectId: string, name: string): Promise<PullResult & { merged: boolean }> {
 	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/branches/merge`, { method: 'POST', body: { name } });
+}
+
+/** Result of switching branch or restoring a commit (files written / deleted). */
+export interface SwitchResult {
+	switched?: boolean;
+	created?: boolean;
+	branch?: string;
+	from?: string;
+	restored?: string;
+	commit?: string | null;
+	updated?: string[];
+	deleted?: string[];
+	skipped?: { path: string; reason: string }[];
+}
+
+export async function switchBranch(projectId: string, name: string): Promise<SwitchResult> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/branches/switch`, { method: 'POST', body: { name } });
+}
+
+export async function gitRestore(projectId: string, sha: string): Promise<SwitchResult> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/git/restore`, { method: 'POST', body: { sha } });
 }
 
 // ---- Dashboard: tags, archive, trash, copies ----

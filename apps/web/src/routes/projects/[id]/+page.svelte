@@ -2313,6 +2313,9 @@
 								versionSel = null;
 								void openFile(p);
 							}}
+							{canWrite}
+							beforeSync={flushEdits}
+							onRestored={() => void afterExternalChange()}
 							onVersionControl={() => {
 								versionSel = null;
 								showGitPanel();
