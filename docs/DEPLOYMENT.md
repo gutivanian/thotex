@@ -1270,16 +1270,19 @@ finds; the API reads TeX Live from `THOTEX_TEXBIN` (default
 
 ### 22.3a Sign in with GitHub (2026-10-22)
 
-Users connect GitHub with "Continue with GitHub" and pick repositories with
-"Choose repositories", like Vercel. Behind it is one GitHub App per server:
+Each user connects their own GitHub account ("Continue with GitHub") and
+picks their own repositories ("Choose repositories"), like Vercel. Behind it
+is the platform's GitHub App, registered once by the operator:
 
-- **One click (recommended):** the administrator opens any project → File →
-  GitHub → **Set up GitHub**. GitHub shows a prefilled "Create GitHub App"
-  form (permissions: Contents and Administration read/write, Metadata read;
+- **One click (recommended):** sign in as the operator → account menu →
+  **Settings** → **Set up GitHub App**. GitHub shows a prefilled "Create GitHub App" form
+  (permissions: Contents and Administration read/write, Metadata read;
   callback, setup and redirect URLs on `THOTEX_PUBLIC_URL`); after Create,
   ThoTeX receives the app's credentials (manifest flow) and stores them in
-  `app_settings` (key `github_app`), then GitHub asks where to install it.
-  The administrator is the first account on the server, or anyone listed in
+  `app_settings` (key `github_app`), then GitHub asks where to install it
+  and returns to Settings. Other users never see this button.
+  The operator is the first account on the server (accounts on reserved
+  test domains such as `.test` / `.local` skipped), or anyone listed in
   `THOTEX_ADMIN_EMAILS` (comma-separated).
 - **Or by hand:** `THOTEX_GITHUB_CLIENT_ID`, `THOTEX_GITHUB_CLIENT_SECRET`
   (and `THOTEX_GITHUB_APP_SLUG` for the install link) in the API's

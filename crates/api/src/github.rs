@@ -161,7 +161,7 @@ fn take_state(state: Option<&str>) -> bool {
 }
 
 /// Who may create the server's GitHub App: THOTEX_ADMIN_EMAILS, or else the
-/// first account on the server.
+/// first real account on the server (test-domain accounts skipped).
 async fn is_admin(state: &AppState, user_id: Uuid) -> bool {
     if let Some(list) = env_nonempty("THOTEX_ADMIN_EMAILS") {
         let email: Option<(String,)> = sqlx::query_as("SELECT email FROM users WHERE id = $1")
@@ -172,7 +172,10 @@ async fn is_admin(state: &AppState, user_id: Uuid) -> bool {
             .flatten();
         return email.is_some_and(|(e,)| list.split(',').any(|a| a.trim().eq_ignore_ascii_case(&e)));
     }
-    let first: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users ORDER BY created_at, id LIMIT 1")
+    // Accounts on reserved test domains (RFC 2606 / 6761) are not people.
+    let first: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM users WHERE email !~* '\\.(test|local|localhost|example|invalid)$' ORDER BY created_at, id LIMIT 1",
+    )
         .fetch_optional(&state.pool)
         .await
         .ok()
@@ -240,7 +243,7 @@ async fn oauth_callback(State(state): State<AppState>, Query(q): Query<OauthCall
              if(r){{localStorage.setItem('thotex_github_refresh',r)}}else{{localStorage.removeItem('thotex_github_refresh')}}\
              if(e){{localStorage.setItem('thotex_github_expires',String(e))}}else{{localStorage.removeItem('thotex_github_expires')}}}}catch(x){{}}}}\
              if(window.opener){{window.opener.postMessage({{type:'thotex-github',ok:!!t}},location.origin);setTimeout(function(){{window.close()}},300)}}\
-             else if(t){{location.replace('/projects')}}\
+             else if(t){{var b='/projects';try{{b=sessionStorage.getItem('thotex_github_return')||b;sessionStorage.removeItem('thotex_github_return')}}catch(x){{}}location.replace(b)}}\
              </script>",
             js(&t),
             js(&r),
@@ -405,7 +408,7 @@ async fn app_installed() -> Response {
     Html(
         "<!doctype html><meta charset=utf-8><title>GitHub</title><p>Done. You can close this window.</p><script>\
          if(window.opener){window.opener.postMessage({type:'thotex-github-installed'},location.origin);setTimeout(function(){window.close()},300)}\
-         else{location.replace('/projects')}</script>",
+         else{var b='/projects';try{b=sessionStorage.getItem('thotex_github_return')||b;sessionStorage.removeItem('thotex_github_return')}catch(x){}location.replace(b)}</script>",
     )
     .into_response()
 }

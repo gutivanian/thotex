@@ -1629,13 +1629,13 @@ call; the server never stores it. GitHub failures map to `GITHUB_*` codes
 (429), `GITHUB_ERROR` / `GITHUB_UNREACHABLE` (502).
 - Sign in with GitHub (optional; GitHub App from the manifest flow or the
   environment, or an OAuth app): `GET /github/oauth/status` →
-  `{configured, install_url, can_setup}`; `GET /github/oauth/authorize` →
+  `{configured, install_url, can_setup}` (`can_setup`: this user is the operator); `GET /github/oauth/authorize` →
   `{url}` for a popup (10-minute `state`); GitHub redirects to
   `GET /github/oauth/callback`, a page that puts the token, refresh token,
   expiry and account name in the opener's localStorage and posts
   `{type: 'thotex-github', ok}`. `POST /github/oauth/refresh
   {refresh_token}` → `{token, refresh_token, expires_at}`. Setup
-  (administrator): `POST /github/app/manifest` → `{action, manifest}` for a
+  (operator, in Settings): `POST /github/app/manifest` → `{action, manifest}` for a
   form POST to GitHub; GitHub returns to `GET /github/app/created` (stores the
   app, then redirects to its install page) and, after an install or a change
   of repositories, to `GET /github/app/installed` (posts
