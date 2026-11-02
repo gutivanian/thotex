@@ -30,13 +30,11 @@
 		/** Project files changed (after a merge). */
 		onMerged: () => void;
 		onSessionError: (e: unknown) => boolean;
-		/** In the editor's side panel instead of a dialog. */
+		/** Inside the Version control side panel instead of a dialog. */
 		inline?: boolean;
-		/** Opens the GitHub dialog (shown as a link at the top). */
-		onGithub?: () => void;
 	}
 
-	let { open, projectId, canWrite, onClose, beforeSync, onMerged, onSessionError, inline = false, onGithub }: Props = $props();
+	let { open, projectId, canWrite, onClose, beforeSync, onMerged, onSessionError, inline = false }: Props = $props();
 
 	let available = $state(true);
 	let tokens = $state<GitToken[]>([]);
@@ -94,9 +92,6 @@
 	<div class="panel" class:inline>
 		{#if !available}
 			<p class="err">Git is not available on this server.</p>
-		{/if}
-		{#if onGithub}
-			<button class="btn ghost gh" onclick={onGithub}><Icon name="git-branch" /> GitHub</button>
 		{/if}
 		<section>
 			<h3>Branches</h3>
@@ -217,14 +212,7 @@
 {/snippet}
 
 {#if inline}
-	<section class="side" aria-label="Version control">
-		<div class="head">
-			<span class="title">Version control</span>
-			<button class="icon-btn" title="Refresh" aria-label="Refresh branches" onclick={() => void refresh()}><Icon name="refresh" size={15} /></button>
-			<button class="icon-btn" aria-label="Close version control" onclick={onClose}><Icon name="x" /></button>
-		</div>
-		{@render content()}
-	</section>
+	{@render content()}
 {:else}
 	<Modal {open} title="Git" {onClose} width="560px">
 		{@render content()}
@@ -235,26 +223,6 @@
 	.panel {
 		display: grid;
 		gap: 16px;
-	}
-	.side {
-		display: flex;
-		flex-direction: column;
-		height: 100%;
-		min-height: 0;
-	}
-	.head {
-		display: flex;
-		align-items: center;
-		height: var(--toolbar-h);
-		padding: 0 var(--space-2) 0 var(--space-3);
-		border-bottom: 1px solid var(--c-border);
-		flex-shrink: 0;
-	}
-	.title {
-		flex: 1;
-		font-family: var(--font-display);
-		font-weight: 600;
-		font-size: 15px;
 	}
 	/* Narrow side bar: the branch name gets its own line. */
 	.panel.inline .list .name {
@@ -268,9 +236,6 @@
 		overflow-y: auto;
 		min-height: 0;
 		align-content: start;
-	}
-	.gh {
-		justify-self: start;
 	}
 	h3 {
 		margin: 0 0 6px;

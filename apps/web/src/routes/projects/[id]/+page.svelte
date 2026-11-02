@@ -80,7 +80,7 @@
 	import SettingsModal from '$lib/components/SettingsModal.svelte';
 	import ShortcutsModal from '$lib/components/ShortcutsModal.svelte';
 	import GithubPanel from '$lib/components/GithubPanel.svelte';
-	import GitPanel from '$lib/components/GitPanel.svelte';
+	import VersionControl from '$lib/components/VersionControl.svelte';
 	import CommandPalette, { type Command } from '$lib/components/CommandPalette.svelte';
 	import CompareDialog from '$lib/components/CompareDialog.svelte';
 	import ExportDialog from '$lib/components/ExportDialog.svelte';
@@ -1869,7 +1869,7 @@
 		{ label: 'Make a copy', icon: 'copy', onSelect: () => void makeCopy() },
 		{ label: 'References', icon: 'book', onSelect: () => (showRefs = true) },
 		{ label: 'Linked files', icon: 'link', onSelect: () => (showLinked = true) },
-		{ label: 'Git clone & branches', icon: 'git-branch', onSelect: () => showGitPanel() },
+		{ label: 'Version control', icon: 'git-branch', onSelect: () => showGitPanel() },
 		{ label: 'GitHub', icon: 'git-branch', onSelect: () => (showGithub = true) },
 		{ kind: 'separator' },
 		{ label: 'Settings', icon: 'settings', onSelect: () => (showSettings = true) }
@@ -2220,16 +2220,16 @@
 							}}
 						/>
 					{:else if sideTab === 'git'}
-						<GitPanel
-							inline
+						<VersionControl
 							open={showSide && sideTab === 'git'}
 							{projectId}
+							{projectName}
+							isOwner={myRole === 'owner'}
 							{canWrite}
 							onClose={() => (sideTab = 'files')}
 							beforeSync={flushEdits}
-							onMerged={() => void afterExternalChange()}
+							onChanged={() => void afterExternalChange()}
 							onSessionError={sessionExpired}
-							onGithub={() => (showGithub = true)}
 						/>
 					{:else if sideTab === 'review'}
 						<ReviewPanel

@@ -30,9 +30,11 @@
 		onPulled: (r: PullResult) => void;
 		/** Called with an ApiError 401 (session over). */
 		onSessionError: (e: unknown) => boolean;
+		/** Inside the Version control side panel instead of a dialog. */
+		inline?: boolean;
 	}
 
-	let { open, projectId, projectName, isOwner, canWrite, onClose, beforeSync, onPulled, onSessionError }: Props = $props();
+	let { open, projectId, projectName, isOwner, canWrite, onClose, beforeSync, onPulled, onSessionError, inline = false }: Props = $props();
 
 	let token = $state<string | null>(getGithubToken());
 	let status = $state<GithubStatus | null>(null);
@@ -161,8 +163,8 @@
 	);
 </script>
 
-<Modal {open} title="GitHub" {onClose} width="480px">
-	<div class="panel">
+{#snippet content()}
+	<div class="panel" class:inline>
 		<GithubToken
 			onChange={(t) => {
 				token = t;
@@ -255,12 +257,24 @@
 		{#if notice}<p class="ok" role="status">{notice}</p>{/if}
 		{#if error}<p class="err" role="alert">{error}</p>{/if}
 	</div>
-</Modal>
+{/snippet}
+
+{#if inline}
+	{@render content()}
+{:else}
+	<Modal {open} title="GitHub" {onClose} width="480px">
+		{@render content()}
+	</Modal>
+{/if}
 
 <style>
 	.panel {
 		display: grid;
 		gap: 14px;
+	}
+	.panel.inline {
+		padding: 12px;
+		align-content: start;
 	}
 	.muted {
 		color: var(--c-muted);
