@@ -73,6 +73,8 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/{id}/branches", get(list_branches).post(create_branch).delete(delete_branch))
         .route("/projects/{id}/branches/compare", get(compare_branch))
         .route("/projects/{id}/branches/merge", post(merge_branch))
+        .route("/projects/{id}/git/commits", get(list_commits))
+        .route("/projects/{id}/git/commits/{sha}", get(commit_changes))
 }
 
 /// Git smart HTTP (top level, outside /api/v1).
@@ -964,6 +966,98 @@ async fn compare_branch(
         i += step;
     }
     Ok(Json(json!({ "data": { "branch": name, "changes": changes } })))
+}
+
+#[derive(Deserialize)]
+struct CommitsQuery {
+    #[serde(default)]
+    branch: Option<String>,
+}
+
+/// Commits on a branch of the project's repository, newest first (History →
+/// Git). The project's current files are exported first, so the list is
+/// up to date.
+async fn list_commits(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    Query(q): Query<CommitsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    require_read(&state, auth.user_id, project_id).await?;
+    let name = match q.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        Some(b) => valid_branch(b)?,
+        None => "main".to_string(),
+    };
+    let (repo, lock) = prepared(&state, project_id).await?;
+    let _g = lock.lock().await;
+    export(&state, project_id, &repo, None, "Changes from ThoTeX").await?;
+    if rev(&repo, &format!("refs/heads/{name}")).await.is_none() {
+        // A project with no files has no commits yet.
+        if name == "main" {
+            return Ok(Json(json!({ "data": { "branch": name, "commits": [] } })));
+        }
+        return Err(ApiError::not_found("branch"));
+    }
+    let out = run(
+        &repo,
+        &["log", "-n", "100", "--format=%H%x00%an%x00%cI%x00%P%x00%s%x1e", &format!("refs/heads/{name}")],
+        None,
+    )
+    .await
+    .map_err(internal)?;
+    let commits: Vec<Value> = String::from_utf8_lossy(&out)
+        .split('\u{1e}')
+        .filter_map(|rec| {
+            let rec = rec.trim_start_matches('\n');
+            let parts: Vec<&str> = rec.split('\0').collect();
+            (parts.len() >= 5).then(|| {
+                json!({
+                    "sha": parts[0],
+                    "author": parts[1],
+                    "date": parts[2],
+                    "merge": parts[3].split_whitespace().count() > 1,
+                    "message": parts[4],
+                })
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "data": { "branch": name, "commits": commits } })))
+}
+
+/// Files a commit changed (against its first parent).
+async fn commit_changes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((project_id, sha)): Path<(Uuid, String)>,
+) -> Result<Json<Value>, ApiError> {
+    require_read(&state, auth.user_id, project_id).await?;
+    if !(7..=40).contains(&sha.len()) || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(ApiError::bad_request("INVALID_COMMIT", "invalid commit id"));
+    }
+    let (repo, _lock) = prepared(&state, project_id).await?;
+    let Some(full) = rev(&repo, &format!("{sha}^{{commit}}")).await else {
+        return Err(ApiError::not_found("commit"));
+    };
+    let out = run(&repo, &["diff-tree", "-r", "--root", "--no-commit-id", "--name-status", "-z", "-m", "--first-parent", &full], None)
+        .await
+        .map_err(internal)?;
+    let fields: Vec<String> = out
+        .split(|b| *b == 0)
+        .filter(|f| !f.is_empty())
+        .map(|f| String::from_utf8_lossy(f).to_string())
+        .collect();
+    let mut files = Vec::new();
+    let mut i = 0;
+    while i + 1 < fields.len() {
+        let status = fields[i].clone();
+        let step = if status.starts_with('R') || status.starts_with('C') { 3 } else { 2 };
+        if i + step - 1 >= fields.len() {
+            break;
+        }
+        files.push(json!({ "status": status.chars().next().unwrap_or('M').to_string(), "path": fields[i + step - 1] }));
+        i += step;
+    }
+    Ok(Json(json!({ "data": { "sha": full, "files": files } })))
 }
 
 /// Merge a branch into the project (three-way against the merge base) and

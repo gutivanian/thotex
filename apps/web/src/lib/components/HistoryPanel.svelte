@@ -1,6 +1,11 @@
-<!-- HistoryPanel — saved versions of the open file (or the whole project). -->
+<!--
+	HistoryPanel — three kinds of history: ThoTeX (saved versions of the open
+	file or the whole project; diff, label, restore), GitHub (commits on the
+	linked repository) and Git (commits in the project's own repository).
+-->
 <script lang="ts">
 	import Icon from './Icon.svelte';
+	import CommitHistory from './CommitHistory.svelte';
 	import { listVersions } from '$lib/api';
 	import type { FileVersion } from '$lib/types';
 
@@ -12,9 +17,36 @@
 		refreshKey: number;
 		onSelect: (v: FileVersion, list: FileVersion[]) => void;
 		onClose: () => void;
+		/** Project file paths (GitHub / Git tabs open changed files). */
+		filePaths?: string[];
+		onOpenFile?: (path: string) => void;
+		/** Open Version control (connect or link GitHub). */
+		onVersionControl?: () => void;
 	}
 
-	let { projectId, activePath, selectedId, refreshKey, onSelect, onClose }: Props = $props();
+	let { projectId, activePath, selectedId, refreshKey, onSelect, onClose, filePaths = [], onOpenFile = () => {}, onVersionControl = () => {} }: Props = $props();
+
+	type Kind = 'thotex' | 'github' | 'git';
+	const KIND_KEY = 'thotex_history_tab';
+	function rememberedKind(): Kind {
+		try {
+			const k = localStorage.getItem(KIND_KEY);
+			return k === 'github' || k === 'git' ? k : 'thotex';
+		} catch {
+			return 'thotex';
+		}
+	}
+	let kind = $state<Kind>(rememberedKind());
+	let commitsKey = $state(0);
+
+	function pickKind(k: Kind) {
+		kind = k;
+		try {
+			localStorage.setItem(KIND_KEY, k);
+		} catch {
+			/* storage unavailable */
+		}
+	}
 
 	let scope = $state<'file' | 'all'>('file');
 	let versions = $state<FileVersion[]>([]);
@@ -69,9 +101,17 @@
 <div class="panel">
 	<div class="head">
 		<span class="title">History</span>
-		<button class="icon-btn" title="Refresh" aria-label="Refresh history" onclick={() => void load()}><Icon name="refresh" size={15} /></button>
+		<button class="icon-btn" title="Refresh" aria-label="Refresh history" onclick={() => (kind === 'thotex' ? void load() : (commitsKey += 1))}><Icon name="refresh" size={15} /></button>
 		<button class="icon-btn" aria-label="Close history" onclick={onClose}><Icon name="x" /></button>
 	</div>
+	<div class="kinds" role="tablist" aria-label="History type">
+		<button role="tab" aria-selected={kind === 'thotex'} class:active={kind === 'thotex'} onclick={() => pickKind('thotex')}>ThoTeX</button>
+		<button role="tab" aria-selected={kind === 'github'} class:active={kind === 'github'} onclick={() => pickKind('github')}>GitHub</button>
+		<button role="tab" aria-selected={kind === 'git'} class:active={kind === 'git'} onclick={() => pickKind('git')}>Git</button>
+	</div>
+	{#if kind !== 'thotex'}
+		<CommitHistory {kind} {projectId} refreshKey={refreshKey + commitsKey} {filePaths} {onOpenFile} {onVersionControl} />
+	{:else}
 	<div class="controls">
 		<div class="seg" role="radiogroup" aria-label="History scope">
 			<button role="radio" aria-checked={scope === 'file'} class:active={scope === 'file'} onclick={() => (scope = 'file')}>This file</button>
@@ -105,6 +145,7 @@
 			{/each}
 		{/if}
 	</div>
+	{/if}
 </div>
 
 <style>
@@ -113,6 +154,36 @@
 		flex-direction: column;
 		height: 100%;
 		min-height: 0;
+	}
+	.kinds {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 4px;
+		margin: var(--space-2) var(--space-3) 0;
+		padding: 3px;
+		border-radius: 8px;
+		background: var(--c-raised);
+		flex-shrink: 0;
+	}
+	.kinds button {
+		height: 28px;
+		border: none;
+		border-radius: 6px;
+		background: none;
+		color: var(--c-muted);
+		font: inherit;
+		font-size: 13px;
+		font-weight: 500;
+		cursor: pointer;
+	}
+	.kinds button.active {
+		background: var(--c-panel);
+		color: var(--c-fg);
+		box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+	}
+	.kinds button:focus-visible {
+		outline: 2px solid var(--c-ring);
+		outline-offset: 1px;
 	}
 	.head {
 		display: flex;

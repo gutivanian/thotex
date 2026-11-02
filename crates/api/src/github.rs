@@ -59,6 +59,8 @@ pub fn routes() -> Router<AppState> {
             get(status).post(link).delete(unlink),
         )
         .route("/projects/{id}/github/push", post(push))
+        .route("/projects/{id}/github/commits", get(commits))
+        .route("/projects/{id}/github/commits/{sha}", get(commit_files))
         .route("/projects/{id}/github/pull", post(pull))
 }
 
@@ -838,6 +840,76 @@ async fn status(
         "local_changes": { "changed": changed, "deleted": deleted },
         "remote": remote,
     } })))
+}
+
+/// Commits on the linked repository branch, newest first (History → GitHub).
+async fn commits(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(project_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    require_read(&state, auth.user_id, project_id).await?;
+    let Some(link) = load_link(&state, project_id).await? else {
+        return Ok(Json(json!({ "data": { "linked": false, "commits": [] } })));
+    };
+    let gh = token_from(&headers)?;
+    let list = gh
+        .get(&format!(
+            "/repos/{}/commits?sha={}&per_page=50",
+            link.repo,
+            crate::cdn::percent_encode(&link.branch)
+        ))
+        .await?;
+    let commits: Vec<Value> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let message = c["commit"]["message"].as_str().unwrap_or_default();
+            json!({
+                "sha": c["sha"],
+                "message": message.lines().next().unwrap_or_default(),
+                "author": c["author"]["login"].as_str().or(c["commit"]["author"]["name"].as_str()),
+                "date": c["commit"]["author"]["date"],
+                "url": c["html_url"],
+                "synced": c["sha"].as_str() == link.base_commit.as_deref(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "data": { "linked": true, "repo": link.repo, "branch": link.branch, "commits": commits } })))
+}
+
+/// Files a commit on the linked repository changed.
+async fn commit_files(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((project_id, sha)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    require_read(&state, auth.user_id, project_id).await?;
+    if !(7..=40).contains(&sha.len()) || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(ApiError::bad_request("INVALID_COMMIT", "invalid commit id"));
+    }
+    let link = load_link(&state, project_id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "NOT_LINKED", "this project is not linked to GitHub"))?;
+    let gh = token_from(&headers)?;
+    let c = gh.get(&format!("/repos/{}/commits/{sha}", link.repo)).await?;
+    let files: Vec<Value> = c["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            json!({
+                "path": f["filename"],
+                "status": f["status"],
+                "additions": f["additions"],
+                "deletions": f["deletions"],
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "data": { "sha": c["sha"], "files": files } })))
 }
 
 #[derive(Deserialize)]

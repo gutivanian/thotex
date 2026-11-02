@@ -2218,6 +2218,15 @@
 								versionSel = null;
 								sideTab = 'files';
 							}}
+							{filePaths}
+							onOpenFile={(p) => {
+								versionSel = null;
+								void openFile(p);
+							}}
+							onVersionControl={() => {
+								versionSel = null;
+								showGitPanel();
+							}}
 						/>
 					{:else if sideTab === 'git'}
 						<VersionControl

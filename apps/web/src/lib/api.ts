@@ -706,6 +706,44 @@ export async function githubPull(projectId: string): Promise<PullResult> {
 	});
 }
 
+/** A commit in History → GitHub or History → Git. */
+export interface CommitEntry {
+	sha: string;
+	message: string;
+	author: string | null;
+	date: string;
+	/** GitHub: page of the commit. */
+	url?: string;
+	/** GitHub: the commit ThoTeX last synced with. */
+	synced?: boolean;
+	/** Git: a merge commit. */
+	merge?: boolean;
+}
+
+export interface CommitFile {
+	path: string;
+	/** GitHub: added/modified/removed/renamed; Git: A/M/D/R. */
+	status: string;
+	additions?: number;
+	deletions?: number;
+}
+
+export async function githubCommits(projectId: string): Promise<{ linked: boolean; repo?: string; branch?: string; commits: CommitEntry[] }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/commits`, { headers: await ghHeaders() });
+}
+
+export async function githubCommitFiles(projectId: string, sha: string): Promise<{ sha: string; files: CommitFile[] }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/github/commits/${encodeURIComponent(sha)}`, { headers: await ghHeaders() });
+}
+
+export async function gitCommits(projectId: string, branch?: string): Promise<{ branch: string; commits: CommitEntry[] }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/git/commits`, { query: branch ? { branch } : {} });
+}
+
+export async function gitCommitFiles(projectId: string, sha: string): Promise<{ sha: string; files: CommitFile[] }> {
+	return request(`/api/v1/projects/${encodeURIComponent(projectId)}/git/commits/${encodeURIComponent(sha)}`);
+}
+
 export async function githubImport(body: {
 	repo: string;
 	branch?: string;
