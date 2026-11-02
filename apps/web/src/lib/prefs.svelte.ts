@@ -31,6 +31,8 @@ export interface Prefs {
 	badBoxes: boolean;
 	/** Typeset the equation, TikZ picture or table at the cursor. */
 	livePreview: boolean;
+	/** Editor colour theme (lib/editorThemes.ts); 'thotex' follows the app. */
+	editorTheme: string;
 }
 
 const KEY = 'thotex_prefs';
@@ -52,7 +54,8 @@ const DEFAULTS: Prefs = {
 	draftMode: false,
 	chktex: true,
 	badBoxes: false,
-	livePreview: false
+	livePreview: false,
+	editorTheme: 'thotex'
 };
 
 function load(): Prefs {

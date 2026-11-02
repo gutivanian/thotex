@@ -38,6 +38,7 @@
 	import { tags as t } from '@lezer/highlight';
 	import { latex } from 'codemirror-lang-latex';
 	import { prefs } from '$lib/prefs.svelte';
+	import { editorTheme, editorThemeVars } from '$lib/editorThemes';
 	import { wrap, toggleComment } from '$lib/latex/commands';
 	import { spellCheck } from '$lib/spell/spell';
 	import { visualMode } from '$lib/latex/visual';
@@ -112,6 +113,13 @@
 	const spellConf = new Compartment();
 	const visualConf = new Compartment();
 	const texConf = new Compartment();
+	const themeConf = new Compartment();
+
+	/** The chosen editor colour theme as CSS variables (none for "ThoTeX"). */
+	function themeExt(): Extension {
+		const t = editorTheme(prefs.editorTheme);
+		return t.palette ? EditorView.theme({ '&': editorThemeVars(t.id) }, { dark: t.dark }) : [];
+	}
 
 	/** ChkTeX, package completion and package hover cards. */
 	function texExt(name: string, check: boolean): Extension {
@@ -147,32 +155,38 @@
 	}
 
 	// Token colours come from the Carmine palette via CSS variables, so the
-	// same style works in light and dark themes.
+	// same style works in light and dark themes; an editor theme overrides
+	// them with --ed-* variables (lib/editorThemes.ts).
 	const highlight = HighlightStyle.define([
-		{ tag: [t.keyword, t.controlKeyword, t.function(t.variableName)], color: 'var(--c-primary-text)' },
-		{ tag: [t.tagName, t.typeName, t.className], color: 'var(--c-accent-text)', fontWeight: '500' },
-		{ tag: [t.comment, t.lineComment, t.blockComment], color: 'var(--c-muted)', fontStyle: 'italic' },
-		{ tag: [t.string, t.special(t.string), t.attributeValue], color: 'var(--c-success)' },
-		{ tag: [t.number, t.atom, t.bool], color: 'var(--c-warning)' },
-		{ tag: [t.bracket, t.brace, t.squareBracket, t.paren], color: 'var(--c-secondary-text)' },
-		{ tag: [t.operator, t.processingInstruction, t.meta], color: 'var(--c-info)' },
-		{ tag: [t.heading], color: 'var(--c-fg)', fontWeight: '700' },
+		{ tag: [t.keyword, t.controlKeyword, t.function(t.variableName)], color: 'var(--ed-keyword, var(--c-primary-text))' },
+		{ tag: [t.tagName, t.typeName, t.className], color: 'var(--ed-tag, var(--c-accent-text))', fontWeight: '500' },
+		{ tag: [t.comment, t.lineComment, t.blockComment], color: 'var(--ed-comment, var(--c-muted))', fontStyle: 'italic' },
+		{ tag: [t.string, t.special(t.string), t.attributeValue], color: 'var(--ed-string, var(--c-success))' },
+		{ tag: [t.number, t.atom, t.bool], color: 'var(--ed-number, var(--c-warning))' },
+		{ tag: [t.bracket, t.brace, t.squareBracket, t.paren], color: 'var(--ed-bracket, var(--c-secondary-text))' },
+		{ tag: [t.operator, t.processingInstruction, t.meta], color: 'var(--ed-operator, var(--c-info))' },
+		{ tag: [t.heading], color: 'var(--ed-heading, var(--c-fg))', fontWeight: '700' },
 		{ tag: [t.emphasis], fontStyle: 'italic' },
 		{ tag: [t.strong], fontWeight: '700' },
-		{ tag: [t.variableName, t.labelName, t.propertyName], color: 'var(--c-secondary-text)' },
-		{ tag: [t.invalid], color: 'var(--c-error)' }
+		{ tag: [t.variableName, t.labelName, t.propertyName], color: 'var(--ed-variable, var(--c-secondary-text))' },
+		{ tag: [t.invalid], color: 'var(--ed-invalid, var(--c-error))' }
 	]);
 
 	const chrome = EditorView.theme({
-		'&': { height: '100%', backgroundColor: 'var(--c-panel)', color: 'var(--c-fg)' },
+		'&': { height: '100%', backgroundColor: 'var(--ed-bg, var(--c-panel))', color: 'var(--ed-fg, var(--c-fg))' },
 		'.cm-scroller': { fontFamily: 'var(--font-mono)', lineHeight: '1.6' },
-		'.cm-content': { caretColor: 'var(--c-primary)', padding: '8px 0 40vh' },
-		'.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--c-primary)', borderLeftWidth: '2px' },
+		'.cm-content': { caretColor: 'var(--ed-cursor, var(--c-primary))', padding: '8px 0 40vh' },
+		'.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--ed-cursor, var(--c-primary))', borderLeftWidth: '2px' },
 		'&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection':
-			{ backgroundColor: 'var(--c-accent-soft) !important' },
-		'.cm-gutters': { backgroundColor: 'var(--c-panel)', color: 'var(--c-muted)', border: 'none', borderRight: '1px solid var(--c-border)' },
-		'.cm-activeLine': { backgroundColor: 'color-mix(in oklch, var(--c-raised) 55%, transparent)' },
-		'.cm-activeLineGutter': { backgroundColor: 'var(--c-raised)', color: 'var(--c-fg)' },
+			{ backgroundColor: 'var(--ed-selection, var(--c-accent-soft)) !important' },
+		'.cm-gutters': {
+			backgroundColor: 'var(--ed-bg, var(--c-panel))',
+			color: 'var(--ed-gutter-fg, var(--c-muted))',
+			border: 'none',
+			borderRight: '1px solid var(--ed-border, var(--c-border))'
+		},
+		'.cm-activeLine': { backgroundColor: 'var(--ed-active-line, color-mix(in oklch, var(--c-raised) 55%, transparent))' },
+		'.cm-activeLineGutter': { backgroundColor: 'var(--ed-active-line, var(--c-raised))', color: 'var(--ed-fg, var(--c-fg))' },
 		'.cm-matchingBracket': { backgroundColor: 'var(--c-primary-soft)', outline: '1px solid var(--c-primary)' },
 		'.cm-searchMatch': { backgroundColor: 'var(--c-warning-soft)', outline: '1px solid var(--c-warning)' },
 		'.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--c-accent-soft)' },
@@ -285,6 +299,7 @@
 				wrapConf.of(prefs.lineWrapping ? EditorView.lineWrapping : []),
 				bracketConf.of(prefs.closeBrackets ? closeBrackets() : []),
 				fontConf.of(fontTheme()),
+				themeConf.of(themeExt()),
 				roConf.of(roExt(readOnly)),
 				markConf.of(markExt(highlights)),
 				spellConf.of(/\.tex$/i.test(fileName) ? spellCheck(spellLanguage) : []),
@@ -353,14 +368,15 @@
 		const wrapOn = prefs.lineWrapping;
 		const brackets = prefs.closeBrackets;
 		// Touch the reactive prefs that langExt()/fontTheme() read.
-		void [prefs.fontSize, prefs.autoComplete, prefs.codeCheck, fileName];
+		void [prefs.fontSize, prefs.autoComplete, prefs.codeCheck, prefs.editorTheme, fileName];
 		if (!view) return;
 		view.dispatch({
 			effects: [
 				wrapConf.reconfigure(wrapOn ? EditorView.lineWrapping : []),
 				bracketConf.reconfigure(brackets ? closeBrackets() : []),
 				langConf.reconfigure(langExt()),
-				fontConf.reconfigure(fontTheme())
+				fontConf.reconfigure(fontTheme()),
+				themeConf.reconfigure(themeExt())
 			]
 		});
 	});

@@ -4,6 +4,7 @@
 	import Icon, { type IconName } from './Icon.svelte';
 	import { prefs, savePrefs, setTheme, type ThemeChoice } from '$lib/prefs.svelte';
 	import type { ProjectSettings, TexEngine } from '$lib/types';
+	import { EDITOR_THEMES } from '$lib/editorThemes';
 
 	interface Props {
 		open: boolean;
@@ -113,6 +114,25 @@
 					>
 						{#each [11, 12, 13, 14, 15, 16, 18, 20, 22] as n (n)}
 							<option value={n}>{n}px</option>
+						{/each}
+					</select>
+				</div>
+				<div class="setting">
+					<div class="text">
+						<label class="st" for="editor-theme">Editor theme</label>
+						<span class="sd">Colours of the code editor</span>
+					</div>
+					<select
+						id="editor-theme"
+						class="field narrow"
+						value={prefs.editorTheme}
+						onchange={(e) => {
+							prefs.editorTheme = (e.currentTarget as HTMLSelectElement).value;
+							savePrefs();
+						}}
+					>
+						{#each EDITOR_THEMES as et (et.id)}
+							<option value={et.id}>{et.label}</option>
 						{/each}
 					</select>
 				</div>

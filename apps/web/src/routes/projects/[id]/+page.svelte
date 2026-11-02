@@ -63,6 +63,7 @@
 	} from '$lib/types';
 	import { locateQuote } from '$lib/latex/anchors';
 	import { prefs, savePrefs, setTheme, isDark, type LayoutMode } from '$lib/prefs.svelte';
+	import { EDITOR_THEMES } from '$lib/editorThemes';
 	import { toast } from '$lib/toast.svelte';
 	import { parseTexLog } from '$lib/latex/logParser';
 	import { buildOutline, countWords } from '$lib/latex/outline';
@@ -1933,6 +1934,18 @@
 				{ label: 'Light', checked: prefs.theme === 'light', onSelect: () => setTheme('light') },
 				{ label: 'Dark', checked: prefs.theme === 'dark', onSelect: () => setTheme('dark') }
 			]
+		},
+		{
+			label: 'Editor theme',
+			icon: 'pen-line',
+			submenu: EDITOR_THEMES.map((et) => ({
+				label: et.label,
+				checked: prefs.editorTheme === et.id,
+				onSelect: () => {
+					prefs.editorTheme = et.id;
+					savePrefs();
+				}
+			}))
 		},
 		{
 			label: 'Dark PDF preview',
