@@ -65,6 +65,8 @@ fn http() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .user_agent("ThoTeX")
             .connect_timeout(Duration::from_secs(15))
+            // IPv4 only: hosts without a working IPv6 route hang on the AAAA address.
+            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
             .build()
             .expect("http client")
     })
