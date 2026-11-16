@@ -70,6 +70,21 @@ fn http() -> &'static reqwest::Client {
     })
 }
 
+/// Why a request to the API failed, for the user (no request data in it).
+fn net_error(e: &reqwest::Error) -> String {
+    let mut causes = Vec::new();
+    let mut src: Option<&dyn std::error::Error> = std::error::Error::source(e);
+    while let Some(c) = src {
+        causes.push(c.to_string());
+        src = c.source();
+    }
+    let kind = if e.is_timeout() { "timed out" } else if e.is_connect() { "connection failed" } else { "request failed" };
+    match causes.last() {
+        Some(root) => format!("{kind}: {root}"),
+        None => kind.to_string(),
+    }
+}
+
 // ---- API key ----
 
 fn hint(key: &str) -> String {
@@ -120,13 +135,14 @@ async fn set_key(State(state): State<AppState>, auth: AuthUser, Json(body): Json
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|_| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "ANTHROPIC_UNREACHABLE", "could not reach the Anthropic API"))?;
+        .map_err(|e| ApiError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, "ANTHROPIC_UNREACHABLE", format!("could not reach the Anthropic API ({})", net_error(&e))))?;
     match resp.status().as_u16() {
         200..=299 => {}
         401 | 403 => return Err(ApiError::bad_request("INVALID_KEY", "Anthropic rejected this key")),
         s => {
+            // Not 502: Cloudflare replaces 502 bodies with its own page.
             return Err(ApiError::new(
-                axum::http::StatusCode::BAD_GATEWAY,
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 "ANTHROPIC_ERROR",
                 format!("the Anthropic API answered HTTP {s}"),
             ))
@@ -509,7 +525,7 @@ async fn stream_turn(key: &str, body: &Value, tx: &mpsc::UnboundedSender<Value>)
             .json(body)
             .send()
             .await
-            .map_err(|_| "could not reach the Anthropic API".to_string())?;
+            .map_err(|e| format!("could not reach the Anthropic API ({})", net_error(&e)))?;
         let status = r.status().as_u16();
         if r.status().is_success() {
             break r;
