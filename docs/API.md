@@ -1645,12 +1645,18 @@ All routes are under `/api/v1`, need a session token, and use the usual
 
 ### MCP (AI assistants)
 `POST /mcp` is a Model Context Protocol endpoint (JSON-RPC over streamable
-HTTP, no server streams; tools: list_projects, list_files, read_file,
-edit_file, write_file, delete_file, compile, get_build_log). It accepts two
-kinds of Bearer token:
-- a personal token (`POST /api/v1/git/tokens`) — Claude Code, Claude Desktop;
-- an OAuth access token — remote clients that sign in (Claude.ai custom
-  connectors, MCP Inspector). Without a token, `/mcp` answers 401 with
+HTTP; tools: get_selection, get_editor_state, open_file, list_projects,
+list_files, read_file, edit_file, write_file, delete_file, compile,
+get_build_log). Answers are plain JSON, except `edit_file`, `write_file` and
+`compile` when the client accepts `text/event-stream`: those answer as an
+SSE stream (keep-alive every 15 s, then one `message` event) because they
+can wait longer than a proxy's response timeout. It accepts two kinds of
+Bearer token:
+- an OAuth access token — clients that sign in (Claude Code via `claude mcp
+  add --transport http thotex <base>/mcp` then `/mcp` → Authenticate;
+  Claude.ai custom connectors; MCP Inspector);
+- a personal token (`POST /api/v1/git/tokens`) — Claude Desktop and other
+  clients without sign-in. Without a token, `/mcp` answers 401 with
   `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource"`.
 
 OAuth 2.1 (MCP authorization spec): `GET /.well-known/oauth-protected-resource`
@@ -1662,6 +1668,29 @@ http on localhost), the SPA consent page `/oauth/authorize` (signed-in user →
 `refresh_token`; access 1 h, refresh 30 days, rotated). Codes and tokens are
 stored as SHA-256 hashes. `GET /api/v1/oauth/connections` lists the user's
 connected apps; `DELETE /api/v1/oauth/connections/{client_id}` revokes them.
+
+### Claude Code IDE bridge
+With the project open in ThoTeX, the MCP client works with that editor the
+way an IDE extension does (in memory, per user; `crates/api/src/ide.rs`):
+- `GET /api/v1/ide/events?tab=<id>` (SSE, keep-alive 20 s): the editor tab's
+  command stream — `hello`, `open_file {path, line}`, `review {id, path,
+  old, new, summary}`, `review_closed {id}`, `files_changed {paths}`. The
+  tab exists while the stream is open.
+- `POST /api/v1/ide/state {tab, focused, state}`: the tab's state —
+  `{project_id, project_name, root_file, path, selection: {text, truncated,
+  start: {line, col}, end}, open_files, unsaved, build: {status,
+  diagnostics: [{severity, file, line, message}]} | null, review_edits}`
+  (≤ 256 KiB). 404 when the stream is not open. The most recently focused
+  tab is the user's editor.
+- MCP: `get_selection` / `get_editor_state` read it; `project_id` defaults to
+  its project; `open_file` sends `open_file`; with `review_edits` (default
+  on) `edit_file` / `write_file` send `review` and wait up to 5 minutes for
+  `POST /api/v1/ide/review/{id} {accept, feedback?}` — a rejection or a
+  closed tab is a tool error (with the feedback), and a file changed during
+  the review is not overwritten. Writes send `files_changed`.
+- `GET /api/v1/ide/status` → `{connected, client, seconds_ago, tabs}`:
+  an MCP client called in the last 10 minutes (`clientInfo.name` from
+  `initialize`).
 
 ### GitHub sync
 The browser sends the user's GitHub token in `X-GitHub-Token` with each

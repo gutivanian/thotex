@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
 	import type { EditorView } from '@codemirror/view';
@@ -85,6 +85,9 @@
 	import GithubPanel from '$lib/components/GithubPanel.svelte';
 	import EditorSkeleton from '$lib/components/EditorSkeleton.svelte';
 	import VersionControl from '$lib/components/VersionControl.svelte';
+	import ClaudeReview from '$lib/components/ClaudeReview.svelte';
+	import ClaudeCodeDialog from '$lib/components/ClaudeCodeDialog.svelte';
+	import { ide, startIde, decide as decideClaudeEdit, type IdeReview } from '$lib/ide.svelte';
 	import CommandPalette, { type Command } from '$lib/components/CommandPalette.svelte';
 	import CompareDialog from '$lib/components/CompareDialog.svelte';
 	import ExportDialog from '$lib/components/ExportDialog.svelte';
@@ -369,6 +372,60 @@
 	let showSettings = $state(false);
 	let showShortcuts = $state(false);
 	let showGithub = $state(false);
+
+	// ---- Claude Code on the user's computer (IDE bridge) ----
+	let showClaude = $state(false);
+	let claudeReviews = $state<IdeReview[]>([]);
+	let bridge: ReturnType<typeof startIde> | null = null;
+
+	/** What Claude Code sees of this editor: project, file, selection, errors. */
+	function ideState(): Record<string, unknown> | null {
+		const v = editorView;
+		let selection: Record<string, unknown> = { text: '', start: { line: cursorLine, col: cursorCol }, end: { line: cursorLine, col: cursorCol } };
+		if (v && activePath) {
+			const sel = v.state.selection.main;
+			const a = v.state.doc.lineAt(sel.from);
+			const b = v.state.doc.lineAt(sel.to);
+			const text = v.state.sliceDoc(sel.from, sel.to);
+			selection = {
+				text: text.slice(0, 50000),
+				truncated: text.length > 50000,
+				start: { line: a.number, col: sel.from - a.from + 1 },
+				end: { line: b.number, col: sel.to - b.from + 1 }
+			};
+		}
+		const log = parsedLog;
+		return {
+			project_id: projectId,
+			project_name: projectName,
+			root_file: rootFile,
+			path: activePath,
+			selection,
+			open_files: openTabs,
+			unsaved: dirtyPaths,
+			build: logBuild
+				? {
+						status: logBuild.status,
+						diagnostics: [...log.errors, ...log.warnings]
+							.slice(0, 50)
+							.map((e) => ({ severity: e.level, file: e.file, line: e.line, message: e.message.slice(0, 300) }))
+					}
+				: null
+		};
+	}
+
+	async function onClaudeDecide(accept: boolean, feedback: string) {
+		const r = claudeReviews[0];
+		if (!r) return;
+		claudeReviews = claudeReviews.slice(1);
+		try {
+			// Unsaved edits first: the server refuses an edit whose file changed.
+			if (accept) await flushEdits();
+			await decideClaudeEdit(r.id, accept, feedback || undefined);
+		} catch (e) {
+			fail('Could not send the decision to Claude Code', e);
+		}
+	}
 
 	// ---- GitHub: notice commits pushed outside ThoTeX ----
 	let githubBehind = $state(false);
@@ -1374,6 +1431,7 @@
 	function onCursor(line: number, col: number) {
 		cursorLine = line;
 		cursorCol = col;
+		bridge?.push(true);
 		if (editorView) heading = currentHeading(editorView);
 		if (prefs.livePreview) scheduleSnippet();
 	}
@@ -1761,6 +1819,34 @@
 		};
 	});
 
+	// Claude Code bridge: one event stream per editor page.
+	$effect(() => {
+		const b = untrack(() =>
+			startIde(ideState, {
+				onOpenFile: (p, line) => {
+					if (filePaths.includes(p)) void openFile(p, line);
+					else toast(`Claude Code: no file ${p}`, 'error');
+				},
+				onReview: (r) => {
+					claudeReviews = [...claudeReviews, r];
+				},
+				onReviewClosed: (id) => {
+					claudeReviews = claudeReviews.filter((r) => r.id !== id);
+				},
+				onFilesChanged: () => void afterExternalChange()
+			})
+		);
+		bridge = b;
+		return () => {
+			b.stop();
+			bridge = null;
+		};
+	});
+	$effect(() => {
+		void [activePath, openTabs, dirtyPaths, logBuild, projectName, rootFile];
+		bridge?.push();
+	});
+
 	// ---- layout ----
 
 	function setLayout(l: LayoutMode) {
@@ -1815,6 +1901,7 @@
 		{ label: 'AI assistant', icon: 'sparkle', onSelect: () => phonePanel('ai') },
 		{ label: 'File history', icon: 'history', onSelect: () => phonePanel('versions') },
 		{ label: 'Version control', icon: 'git-branch', onSelect: () => phonePanel('git') },
+		{ label: 'Claude Code', icon: 'sparkle', onSelect: () => (showClaude = true) },
 		{ label: 'Compile history', icon: 'archive', onSelect: () => phonePanel('builds') },
 		{ kind: 'separator' },
 		{ label: 'Project settings', icon: 'settings', onSelect: () => (showSettings = true) },
@@ -1945,6 +2032,7 @@
 		{ label: 'References', icon: 'book', onSelect: () => (showRefs = true) },
 		{ label: 'Linked files', icon: 'link', onSelect: () => (showLinked = true) },
 		{ label: 'Version control', icon: 'git-branch', onSelect: () => showGitPanel() },
+		{ label: 'Claude Code', icon: 'sparkle', onSelect: () => (showClaude = true) },
 		{ label: 'GitHub', icon: 'git-branch', onSelect: () => (showGithub = true) },
 		{ kind: 'separator' },
 		{ label: 'Project settings', icon: 'settings', onSelect: () => (showSettings = true) }
@@ -2203,6 +2291,10 @@
 			>
 				<Icon name="radio" size={15} />
 				<span class="hide-sm">{collabOn ? 'Live' : 'Live editing'}</span>
+			</button>
+			<button class="btn ghost claude-btn" class:on={ide.connected} onclick={() => (showClaude = true)} title="Claude Code" aria-label={ide.connected ? 'Claude Code, connected' : 'Claude Code'}>
+				<Icon name="sparkle" size={15} /><span class="hide-sm">Claude Code</span>
+				{#if claudeReviews.length}<span class="rail-badge" data-testid="claude-pending">{claudeReviews.length}</span>{/if}
 			</button>
 			<button class="btn primary share-btn" onclick={() => (showShare = true)} title="Share this project">
 				<Icon name="users" size={15} /><span class="hide-sm">Share</span>
@@ -2783,6 +2875,9 @@
 />
 
 
+<ClaudeCodeDialog open={showClaude} onClose={() => (showClaude = false)} onChanged={() => bridge?.push()} />
+<ClaudeReview review={claudeReviews[0] ?? null} queued={Math.max(0, claudeReviews.length - 1)} onDecide={(a, f) => void onClaudeDecide(a, f)} />
+
 <GithubPanel
 	open={showGithub}
 	{projectId}
@@ -2976,6 +3071,13 @@
 	}
 	.share-btn {
 		height: 30px;
+	}
+	.claude-btn {
+		position: relative;
+		height: 30px;
+	}
+	.claude-btn.on :global(.icon) {
+		color: var(--c-success);
 	}
 	.rail-grow {
 		flex: 1;

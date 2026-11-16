@@ -21,6 +21,7 @@ mod files;
 mod git;
 mod github;
 mod history;
+mod ide;
 mod linked;
 mod mcp;
 mod oauth;
@@ -122,6 +123,7 @@ async fn main() {
         .merge(dashboard::routes())
         .merge(refs::routes())
         .merge(linked::routes())
+        .merge(ide::routes())
         .merge(tex::routes())
         .merge(oauth::api_routes())
         // Unknown API paths answer with the JSON envelope, never the SPA.

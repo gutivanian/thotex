@@ -1253,3 +1253,32 @@ export async function synctexLines(
 	);
 	return r.lines ?? [];
 }
+
+// ---- IDE bridge (Claude Code on the user's computer works with this editor) ----
+
+export interface IdeStatus {
+	connected: boolean;
+	client: string | null;
+	seconds_ago: number | null;
+	tabs: number;
+}
+
+/** The editor's event stream (fetch, so the session token goes in a header). */
+export async function ideEvents(tab: string, signal: AbortSignal): Promise<Response> {
+	const headers: Record<string, string> = { Accept: 'text/event-stream' };
+	const token = getToken();
+	if (token) headers['Authorization'] = `Bearer ${token}`;
+	return fetch(`${API_URL}/api/v1/ide/events?tab=${encodeURIComponent(tab)}`, { headers, signal, cache: 'no-store' });
+}
+
+export async function ideReport(tab: string, state: Record<string, unknown>, focused: boolean): Promise<void> {
+	await request('/api/v1/ide/state', { method: 'POST', body: { tab, state, focused } });
+}
+
+export async function ideDecide(id: string, accept: boolean, feedback?: string): Promise<void> {
+	await request(`/api/v1/ide/review/${encodeURIComponent(id)}`, { method: 'POST', body: { accept, feedback } });
+}
+
+export async function ideStatus(): Promise<IdeStatus> {
+	return request('/api/v1/ide/status');
+}

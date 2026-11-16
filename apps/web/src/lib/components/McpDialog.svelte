@@ -1,6 +1,7 @@
 <!--
-	McpDialog — connect an AI assistant (Claude Code, Claude Desktop or any
-	MCP client) to ThoTeX with a personal token.
+	McpDialog — connect an AI assistant to ThoTeX: Claude Code signs in
+	(OAuth, no token); Claude Desktop and other MCP clients use a personal
+	token.
 -->
 <script lang="ts">
 	import Modal from './Modal.svelte';
@@ -21,7 +22,7 @@
 	let error = $state<string | null>(null);
 	const endpoint = $derived(typeof location !== 'undefined' ? `${location.origin}/mcp` : '/mcp');
 	const shown = $derived(token ?? '<personal token>');
-	const claudeCode = $derived(`claude mcp add --transport http thotex ${endpoint} --header "Authorization: Bearer ${shown}"`);
+	const claudeCode = $derived(`claude mcp add --transport http thotex ${endpoint}`);
 	const desktop = $derived(
 		JSON.stringify({ mcpServers: { thotex: { type: 'http', url: endpoint, headers: { Authorization: `Bearer ${shown}` } } } }, null, 2)
 	);
@@ -38,7 +39,10 @@
 
 {#snippet content()}
 	<div class="panel">
-		<p class="muted">The assistant can read, edit and compile your projects with your access. Every change is kept in the project history.</p>
+		<h3>Claude Code</h3>
+		<pre data-testid="claude-code-command">{claudeCode}</pre>
+		<pre>/mcp → thotex → Authenticate</pre>
+		<h3>Claude Desktop and other MCP clients</h3>
 		<div class="row">
 			<code data-testid="mcp-endpoint">{endpoint}</code>
 		</div>
@@ -51,9 +55,6 @@
 		{:else}
 			<button class="btn primary" onclick={() => void makeToken()}>Create token</button>
 		{/if}
-		<h3>Claude Code</h3>
-		<pre>{claudeCode}</pre>
-		<h3>Claude Desktop and other MCP clients</h3>
 		<pre>{desktop}</pre>
 		{#if error}<p class="err" role="alert">{error}</p>{/if}
 	</div>
