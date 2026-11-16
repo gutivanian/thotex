@@ -169,7 +169,7 @@ async fn dispatch(state: &AppState, user: Uuid, msg: &Value) -> Option<Value> {
     })
 }
 
-fn tools() -> Value {
+pub(crate) fn tools() -> Value {
     let pid = json!({ "type": "string", "description": "Project id (from list_projects; default: the project open in the user's ThoTeX editor)" });
     let path = json!({ "type": "string", "description": "File path inside the project, e.g. chapters/intro.tex" });
     json!([
@@ -239,7 +239,7 @@ fn api(e: ApiError) -> String {
     format!("request failed (HTTP {})", resp.status().as_u16())
 }
 
-async fn call(state: &AppState, user: Uuid, name: &str, args: &Value) -> Result<String, String> {
+pub(crate) async fn call(state: &AppState, user: Uuid, name: &str, args: &Value) -> Result<String, String> {
     match name {
         "get_selection" => {
             let Some(st) = crate::ide::active_state(user) else { return Ok(NO_EDITOR.into()) };
@@ -478,6 +478,8 @@ async fn call(state: &AppState, user: Uuid, name: &str, args: &Value) -> Result<
                         .map_err(|e| e.to_string())?;
                 let Some((status, code, log)) = st else { break };
                 if matches!(status.as_str(), "SUCCEEDED" | "FAILED" | "TIMED_OUT" | "CANCELLED") {
+                    // The editor shows the new PDF / errors.
+                    crate::ide::send(user, Some(pid), json!({ "type": "build_done", "build_id": build_id }));
                     let errors = log_errors(&log);
                     let mut out = format!("build {build_id}: {status}{}\n", code.map(|c| format!(" ({c})")).unwrap_or_default());
                     if status == "SUCCEEDED" {

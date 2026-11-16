@@ -55,7 +55,7 @@ const MAX_PUSH_BYTES: usize = 100 * 1024 * 1024;
 const MAX_GIT_OUTPUT: usize = 512 * 1024 * 1024;
 const MAX_TOKENS_PER_USER: i64 = 10;
 
-fn git_root() -> PathBuf {
+pub(crate) fn git_root() -> PathBuf {
     PathBuf::from(std::env::var("THOTEX_GIT_ROOT").unwrap_or_else(|_| "/home/hatch/workspace/thotex/git".to_string()))
 }
 

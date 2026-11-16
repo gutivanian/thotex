@@ -20,6 +20,8 @@ export interface IdeHandlers {
 	onReviewClosed: (id: string) => void;
 	/** Claude Code changed project files. */
 	onFilesChanged: (paths: string[]) => void;
+	/** A compile started by Claude finished. */
+	onBuildDone?: (buildId: string) => void;
 }
 
 const REVIEW_KEY = 'thotex_claude_review_edits';
@@ -106,6 +108,9 @@ export function startIde(state: () => Record<string, unknown> | null, handlers: 
 				break;
 			case 'files_changed':
 				handlers.onFilesChanged(Array.isArray(ev.paths) ? ev.paths.map(String) : []);
+				break;
+			case 'build_done':
+				handlers.onBuildDone?.(String(ev.build_id));
 				break;
 		}
 	}
