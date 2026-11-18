@@ -7,18 +7,3 @@ services:
     networks: [backend, frontend]
     ports:
       - "127.0.0.1:${THOTEX_QA_DB_PORT:-55432}:5432"
-
-  # Stands in for the Anthropic API so the Claude panel can be tested
-  # without a key (scripted replies, see qa/anthropic-mock.mjs).
-  anthropic-mock:
-    image: node:22-bookworm-slim
-    command: ["node", "/mock/anthropic-mock.mjs"]
-    volumes:
-      - ./qa:/mock:ro
-    networks: [frontend]
-    ports:
-      - "127.0.0.1:${THOTEX_QA_MOCK_PORT:-58090}:8090"
-
-  api:
-    environment:
-      THOTEX_ANTHROPIC_BASE_URL: http://anthropic-mock:8090/v1

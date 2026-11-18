@@ -34,6 +34,4 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.22"
 diffy = "0.4"
-# AES-256-GCM for users' API keys (already in the lockfile via rustls).
-ring = "0.17"
 thotex-common = { path = "../common" }

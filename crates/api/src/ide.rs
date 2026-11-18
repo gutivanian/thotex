@@ -153,29 +153,16 @@ pub async fn review(user: Uuid, project: Uuid, path: &str, old: &str, new: &str,
         };
         h.reviews.insert(id.clone(), Pending { user, tab, tx });
     }
-    // Also when the caller stops waiting (a cancelled agent run).
-    let _close = CloseReview { id: id.clone(), user, project };
-    match tokio::time::timeout(REVIEW_TIMEOUT, rx).await {
+    let out = match tokio::time::timeout(REVIEW_TIMEOUT, rx).await {
         Ok(Ok(d)) => Ok(d),
         Ok(Err(_)) => Err("the ThoTeX editor was closed before a decision; the edit was not applied".into()),
         Err(_) => Err("no decision in ThoTeX within 5 minutes; the edit was not applied".into()),
+    };
+    if hub().reviews.remove(&id).is_some() {
+        // Timed out: take the diff off the user's screen.
+        send(user, Some(project), json!({ "type": "review_closed", "id": id }));
     }
-}
-
-/// Takes an undecided diff off the user's screen.
-struct CloseReview {
-    id: String,
-    user: Uuid,
-    project: Uuid,
-}
-
-impl Drop for CloseReview {
-    fn drop(&mut self) {
-        let pending = hub().reviews.remove(&self.id).is_some();
-        if pending {
-            send(self.user, Some(self.project), json!({ "type": "review_closed", "id": self.id }));
-        }
-    }
+    out
 }
 
 // ---- editor endpoints ----

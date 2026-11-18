@@ -1691,40 +1691,6 @@ way an IDE extension does (in memory, per user; `crates/api/src/ide.rs`):
 - `GET /api/v1/ide/status` → `{connected, client, seconds_ago, tabs}`:
   an MCP client called in the last 10 minutes (`clientInfo.name` from
   `initialize`).
-- `compile` sends `build_done {build_id}` to the tab when the build ends.
-
-### Claude panel (agent in the editor)
-Claude next to the editor, on the user's own Anthropic API key
-(`crates/api/src/agent.rs`). A Claude subscription sign-in cannot be used
-by a third-party app, hence the key.
-- `GET /api/v1/me/anthropic-key` → `{configured, hint, updated_at, models}`;
-  `PUT {key}` checks the key against the Anthropic API (`GET /v1/models`)
-  and stores it AES-256-GCM encrypted, bound to the user
-  (`crates/api/src/secret.rs`; server key from `THOTEX_SECRET_KEY` or the
-  file `THOTEX_SECRET_FILE`, default `<THOTEX_GIT_ROOT>/.secret.key`, made on
-  first use) → 400 `INVALID_KEY`; `DELETE` removes it.
-- `GET /api/v1/projects/{id}/agent` → `{model, messages, running}`: the
-  caller's conversation on the project (Messages API history; one per user
-  per project). `DELETE` starts over (409 `AGENT_BUSY` while running).
-- `POST /api/v1/projects/{id}/agent {text, model?, context}` (read access;
-  `context` = `{path, selection}` from the editor) → SSE: `start`,
-  `append {messages}` (each message as stored), `text {text}` /
-  `thinking {text}` deltas, `tool_call {id, name}`, `tool_start {id}`,
-  `tool_result {id, is_error}`, `retry {seconds}`, then `done {stop_reason}`
-  or `error {message}`. 400 `NO_API_KEY`, 409 `AGENT_BUSY` (one run per user
-  per project). Closing the stream stops the run (a diff on screen is
-  withdrawn; unanswered tool calls get a "stopped" result on the next
-  message).
-- The loop: Claude Messages API (`anthropic-version: 2026-10-21`, models
-  `claude-opus-5-5` (default) / `claude-sonnet-5-5` / `claude-haiku-5-5`),
-  streamed, adaptive thinking, automatic prompt caching, at most 60 model
-  calls per message. Tools are the MCP tools fixed to the project (no
-  `project_id`, no `list_projects`), with eager input streaming; tool input
-  that is not a JSON object is not run (`INVALID_JSON` result). Edits go
-  through the editor's review like Claude Code's. The history is append-only
-  and replayed as is (thinking blocks intact). `THOTEX_ANTHROPIC_BASE_URL`
-  overrides the API base (the QA stack uses
-  `deploy/docker/qa/anthropic-mock.mjs`).
 
 ### GitHub sync
 The browser sends the user's GitHub token in `X-GitHub-Token` with each
