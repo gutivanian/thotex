@@ -49,7 +49,7 @@ async fn no_stream() -> Response {
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")], "").into_response()
 }
 
-async fn user_from(state: &AppState, headers: &HeaderMap) -> Option<Uuid> {
+pub(crate) async fn user_from(state: &AppState, headers: &HeaderMap) -> Option<Uuid> {
     let token = headers
         .get(header::AUTHORIZATION)?
         .to_str()
@@ -478,6 +478,8 @@ async fn call(state: &AppState, user: Uuid, name: &str, args: &Value) -> Result<
                         .map_err(|e| e.to_string())?;
                 let Some((status, code, log)) = st else { break };
                 if matches!(status.as_str(), "SUCCEEDED" | "FAILED" | "TIMED_OUT" | "CANCELLED") {
+                    // The editor shows the new PDF / errors.
+                    crate::ide::send(user, Some(pid), json!({ "type": "build_done", "build_id": build_id }));
                     let errors = log_errors(&log);
                     let mut out = format!("build {build_id}: {status}{}\n", code.map(|c| format!(" ({c})")).unwrap_or_default());
                     if status == "SUCCEEDED" {

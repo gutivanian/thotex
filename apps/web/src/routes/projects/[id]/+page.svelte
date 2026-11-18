@@ -87,6 +87,7 @@
 	import VersionControl from '$lib/components/VersionControl.svelte';
 	import ClaudeReview from '$lib/components/ClaudeReview.svelte';
 	import ClaudeCodeDialog from '$lib/components/ClaudeCodeDialog.svelte';
+	import AgentPanel from '$lib/components/AgentPanel.svelte';
 	import { ide, startIde, decide as decideClaudeEdit, type IdeReview } from '$lib/ide.svelte';
 	import CommandPalette, { type Command } from '$lib/components/CommandPalette.svelte';
 	import CompareDialog from '$lib/components/CompareDialog.svelte';
@@ -362,7 +363,9 @@
 	let sideTab = $state<SideTab>('files');
 	let sideOpen = $state(true);
 	let focusMode = $state(false);
-	let mobileTab = $state<'files' | 'editor' | 'preview'>('editor');
+	let mobileTab = $state<'files' | 'editor' | 'preview' | 'claude'>('editor');
+	/** The Claude panel was opened as a phone tab: keep it mounted. */
+	let agentMounted = $state(false);
 	let showLogs = $state(false);
 	let menubarActive = $state<string | null>(null);
 	const menubar = (id: string) => ({ active: menubarActive, id, set: (v: string | null) => (menubarActive = v) });
@@ -412,6 +415,55 @@
 					}
 				: null
 		};
+	}
+
+	// ---- Claude panel (right of the editor; a tab on a phone) ----
+	/** Bumped on every cursor / selection move. */
+	let selTick = $state(0);
+	/** What goes with a message to Claude: the open file and the selection. */
+	const agentContext = $derived.by(() => {
+		void selTick;
+		const s = ideState();
+		return { path: activePath, selection: (s?.selection ?? null) as { text: string; start: { line: number; col: number }; end: { line: number; col: number } } | null };
+	});
+
+	function toggleAgent() {
+		if (window.matchMedia('(max-width: 900px)').matches) {
+			showMobile('claude');
+			return;
+		}
+		prefs.agentOpen = !prefs.agentOpen;
+		savePrefs();
+	}
+
+	/** Select the paragraph around the cursor (lines up to blank lines). */
+	function selectParagraph() {
+		const v = editorView;
+		if (!v) return;
+		const doc = v.state.doc;
+		const blank = (n: number) => doc.line(n).text.trim() === '';
+		let a = doc.lineAt(v.state.selection.main.head).number;
+		if (blank(a)) return;
+		let b = a;
+		while (a > 1 && !blank(a - 1)) a--;
+		while (b < doc.lines && !blank(b + 1)) b++;
+		v.dispatch({ selection: { anchor: doc.line(a).from, head: doc.line(b).to } });
+		selTick++;
+		bridge?.push(true);
+	}
+
+	/** A compile Claude ran finished: show its PDF or errors. */
+	async function onAgentBuild(id: string) {
+		if (buildBusy) return;
+		try {
+			const rec = await getBuild(id);
+			upsertHistory(rec);
+			build = rec;
+			if (rec.status === 'SUCCEEDED') await finishBuild(rec);
+			else logBuild = rec;
+		} catch {
+			/* the next compile shows it */
+		}
 	}
 
 	async function onClaudeDecide(accept: boolean, feedback: string) {
@@ -1431,6 +1483,7 @@
 	function onCursor(line: number, col: number) {
 		cursorLine = line;
 		cursorCol = col;
+		selTick++;
 		bridge?.push(true);
 		if (editorView) heading = currentHeading(editorView);
 		if (prefs.livePreview) scheduleSnippet();
@@ -1833,7 +1886,8 @@
 				onReviewClosed: (id) => {
 					claudeReviews = claudeReviews.filter((r) => r.id !== id);
 				},
-				onFilesChanged: () => void afterExternalChange()
+				onFilesChanged: () => void afterExternalChange(),
+				onBuildDone: (id) => void onAgentBuild(id)
 			})
 		);
 		bridge = b;
@@ -1901,6 +1955,7 @@
 		{ label: 'AI assistant', icon: 'sparkle', onSelect: () => phonePanel('ai') },
 		{ label: 'File history', icon: 'history', onSelect: () => phonePanel('versions') },
 		{ label: 'Version control', icon: 'git-branch', onSelect: () => phonePanel('git') },
+		{ label: 'Claude', icon: 'sparkle', onSelect: toggleAgent },
 		{ label: 'Claude Code', icon: 'sparkle', onSelect: () => (showClaude = true) },
 		{ label: 'Compile history', icon: 'archive', onSelect: () => phonePanel('builds') },
 		{ kind: 'separator' },
@@ -1931,13 +1986,14 @@
 	function showMobile(tab: typeof mobileTab) {
 		mobileTab = tab;
 		focusMode = false;
+		if (tab === 'claude') agentMounted = true;
 		if (tab === 'files') sideOpen = true;
 		else if (tab === 'editor' && prefs.layout === 'pdf') setLayout('split');
 		else if (tab === 'preview' && prefs.layout === 'editor') setLayout('split');
 		mobileTab = tab;
 	}
 
-	function startDrag(kind: 'side' | 'pdf', e: PointerEvent) {
+	function startDrag(kind: 'side' | 'pdf' | 'agent', e: PointerEvent) {
 		const el = e.currentTarget as HTMLElement;
 		el.setPointerCapture(e.pointerId);
 		const container = el.closest('.workspace') as HTMLElement | null;
@@ -1946,8 +2002,11 @@
 			if (!rect) return;
 			if (kind === 'side') {
 				prefs.fileTreeWidth = Math.round(Math.min(480, Math.max(180, ev.clientX - rect.left - 48)));
+			} else if (kind === 'agent') {
+				prefs.agentWidth = Math.round(Math.min(720, Math.max(300, rect.right - ev.clientX)));
 			} else {
-				prefs.pdfWidthPct = Math.round(Math.min(75, Math.max(22, ((rect.right - ev.clientX) / rect.width) * 100)));
+				const agent = prefs.agentOpen ? prefs.agentWidth : 0;
+				prefs.pdfWidthPct = Math.round(Math.min(75, Math.max(22, ((rect.right - agent - ev.clientX) / rect.width) * 100)));
 			}
 		};
 		const up = () => {
@@ -1959,11 +2018,12 @@
 		el.addEventListener('pointerup', up);
 	}
 
-	function resizeKey(kind: 'side' | 'pdf', e: KeyboardEvent) {
+	function resizeKey(kind: 'side' | 'pdf' | 'agent', e: KeyboardEvent) {
 		const d = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
 		if (!d) return;
 		e.preventDefault();
 		if (kind === 'side') prefs.fileTreeWidth = Math.min(480, Math.max(180, prefs.fileTreeWidth + d * 16));
+		else if (kind === 'agent') prefs.agentWidth = Math.min(720, Math.max(300, prefs.agentWidth - d * 16));
 		else prefs.pdfWidthPct = Math.min(75, Math.max(22, prefs.pdfWidthPct - d * 2));
 		savePrefs();
 	}
@@ -2032,6 +2092,7 @@
 		{ label: 'References', icon: 'book', onSelect: () => (showRefs = true) },
 		{ label: 'Linked files', icon: 'link', onSelect: () => (showLinked = true) },
 		{ label: 'Version control', icon: 'git-branch', onSelect: () => showGitPanel() },
+		{ label: 'Claude', icon: 'sparkle', onSelect: toggleAgent },
 		{ label: 'Claude Code', icon: 'sparkle', onSelect: () => (showClaude = true) },
 		{ label: 'GitHub', icon: 'git-branch', onSelect: () => (showGithub = true) },
 		{ kind: 'separator' },
@@ -2292,8 +2353,8 @@
 				<Icon name="radio" size={15} />
 				<span class="hide-sm">{collabOn ? 'Live' : 'Live editing'}</span>
 			</button>
-			<button class="btn ghost claude-btn" class:on={ide.connected} onclick={() => (showClaude = true)} title="Claude Code" aria-label={ide.connected ? 'Claude Code, connected' : 'Claude Code'}>
-				<Icon name="sparkle" size={15} /><span class="hide-sm">Claude Code</span>
+			<button class="btn ghost claude-btn" class:on={prefs.agentOpen} aria-pressed={prefs.agentOpen} onclick={toggleAgent} title="Claude" aria-label="Claude">
+				<Icon name="sparkle" size={15} /><span class="hide-sm">Claude</span>
 				{#if claudeReviews.length}<span class="rail-badge" data-testid="claude-pending">{claudeReviews.length}</span>{/if}
 			</button>
 			<button class="btn primary share-btn" onclick={() => (showShare = true)} title="Share this project">
@@ -2730,6 +2791,35 @@
 					{/if}
 				</section>
 			{/if}
+
+			{#if (prefs.agentOpen && !focusMode) || agentMounted}
+				{#if prefs.agentOpen && !focusMode}
+					<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+					<div
+						class="resizer"
+						role="separator"
+						aria-orientation="vertical"
+						aria-label="Resize Claude panel"
+						aria-valuenow={prefs.agentWidth}
+						aria-valuemin={300}
+						aria-valuemax={720}
+						tabindex="0"
+						onpointerdown={(e) => startDrag('agent', e)}
+						onkeydown={(e) => resizeKey('agent', e)}
+					></div>
+				{/if}
+				<aside class="agent-pane" class:desk-off={!prefs.agentOpen || focusMode} style:width={`${prefs.agentWidth}px`} data-testid="agent-pane">
+					<AgentPanel
+						{projectId}
+						context={agentContext}
+						beforeSend={flushEdits}
+						onJump={(p, l) => (filePaths.includes(p) ? void openFile(p, l) : toast(`No file ${p}`, 'error'))}
+						onSelectParagraph={selectParagraph}
+						onClose={toggleAgent}
+						onSessionError={sessionExpired}
+					/>
+				</aside>
+			{/if}
 		</main>
 
 		<nav class="mobile-tabs" aria-label="Project views">
@@ -2746,6 +2836,9 @@
 			</button>
 			<button class:active={mobileTab === 'preview'} onclick={() => showMobile('preview')}>
 				<Icon name="file-text" /> PDF{#if parsedLog.errors.length > 0}<span class="mdot bad"></span>{/if}
+			</button>
+			<button class:active={mobileTab === 'claude'} onclick={() => showMobile('claude')}>
+				<Icon name="sparkle" /> Claude{#if claudeReviews.length}<span class="mdot"></span>{/if}
 			</button>
 		</nav>
 	{/if}
@@ -3076,8 +3169,21 @@
 		position: relative;
 		height: 30px;
 	}
-	.claude-btn.on :global(.icon) {
-		color: var(--c-success);
+	.claude-btn.on {
+		color: var(--c-primary-text);
+	}
+	.agent-pane {
+		flex: none;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		border-left: 1px solid var(--c-border);
+	}
+	.agent-pane.desk-off {
+		display: none;
+	}
+	.agent-pane > :global(*) {
+		flex: 1;
 	}
 	.rail-grow {
 		flex: 1;
@@ -3563,6 +3669,15 @@
 		.workspace[data-mobile='editor'] .editor-pane,
 		.workspace[data-mobile='preview'] .pdf-pane {
 			display: flex;
+		}
+		.workspace .agent-pane {
+			display: none;
+		}
+		.workspace[data-mobile='claude'] .agent-pane {
+			display: flex;
+			flex: 1;
+			width: auto !important;
+			border-left: 0;
 		}
 		.mobile-tabs {
 			flex: none;

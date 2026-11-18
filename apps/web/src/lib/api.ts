@@ -1282,3 +1282,58 @@ export async function ideDecide(id: string, accept: boolean, feedback?: string):
 export async function ideStatus(): Promise<IdeStatus> {
 	return request('/api/v1/ide/status');
 }
+
+// ---- Claude panel (the user's Claude Code, connected with thotex-agent) ----
+
+export interface AgentRunner {
+	connected: boolean;
+	name: string | null;
+}
+
+/** One entry of the conversation as the panel shows it. */
+export interface AgentItem {
+	kind: 'user' | 'text' | 'thinking' | 'tool' | 'error' | 'sep';
+	text?: string;
+	ctx?: string | null;
+	id?: string;
+	name?: string;
+	input?: Record<string, unknown>;
+	result?: { error: boolean; text: string };
+}
+
+export interface AgentChat {
+	items: AgentItem[];
+	resumable: boolean;
+	running: boolean;
+	runner: AgentRunner;
+	models: string[];
+}
+
+/** Where thotex-agent connects to (the API and /mcp). */
+export function agentServerUrl(): string {
+	return API_URL || (typeof location !== 'undefined' ? location.origin : '');
+}
+
+export async function agentChat(projectId: string): Promise<AgentChat> {
+	return request(`/api/v1/projects/${projectId}/agent`);
+}
+
+export async function agentSend(projectId: string, body: { text: string; model: string | null; context: Record<string, unknown> }): Promise<{ run: string }> {
+	return request(`/api/v1/projects/${projectId}/agent`, { method: 'POST', body });
+}
+
+export async function agentStop(projectId: string): Promise<void> {
+	await request(`/api/v1/projects/${projectId}/agent/stop`, { method: 'POST' });
+}
+
+export async function agentClear(projectId: string): Promise<void> {
+	await request(`/api/v1/projects/${projectId}/agent`, { method: 'DELETE' });
+}
+
+/** The panel's event stream: the turn so far, then what Claude does. */
+export async function agentEvents(projectId: string, signal: AbortSignal): Promise<Response> {
+	const headers: Record<string, string> = { Accept: 'text/event-stream' };
+	const token = getToken();
+	if (token) headers['Authorization'] = `Bearer ${token}`;
+	return fetch(`${API_URL}/api/v1/projects/${projectId}/agent/events`, { headers, signal, cache: 'no-store' });
+}

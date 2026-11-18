@@ -70,6 +70,7 @@ pub struct Decision {
 
 struct Pending {
     user: Uuid,
+    project: Uuid,
     /// The tab showing the diff: closing it ends the wait.
     tab: String,
     tx: oneshot::Sender<Decision>,
@@ -151,7 +152,7 @@ pub async fn review(user: Uuid, project: Uuid, path: &str, old: &str, new: &str,
         let Some(tab) = send_to(&h, user, Some(project), event) else {
             return Err("the ThoTeX editor for this project is not open".into());
         };
-        h.reviews.insert(id.clone(), Pending { user, tab, tx });
+        h.reviews.insert(id.clone(), Pending { user, project, tab, tx });
     }
     let out = match tokio::time::timeout(REVIEW_TIMEOUT, rx).await {
         Ok(Ok(d)) => Ok(d),
@@ -163,6 +164,22 @@ pub async fn review(user: Uuid, project: Uuid, path: &str, old: &str, new: &str,
         send(user, Some(project), json!({ "type": "review_closed", "id": id }));
     }
     out
+}
+
+/// Take the user's undecided diffs on `project` off the screen; their edits
+/// are not applied (a stopped Claude run).
+pub fn close_reviews(user: Uuid, project: Uuid) {
+    let ids: Vec<String> = {
+        let mut h = hub();
+        let ids: Vec<String> = h.reviews.iter().filter(|(_, p)| p.user == user && p.project == project).map(|(k, _)| k.clone()).collect();
+        for id in &ids {
+            h.reviews.remove(id);
+        }
+        ids
+    };
+    for id in ids {
+        send(user, Some(project), json!({ "type": "review_closed", "id": id }));
+    }
 }
 
 // ---- editor endpoints ----
