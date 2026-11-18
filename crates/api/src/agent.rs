@@ -456,11 +456,12 @@ async fn send(State(state): State<AppState>, auth: AuthUser, Path(project): Path
         return Err(ApiError::bad_request("INVALID_MESSAGE", format!("a message has 1 to {MAX_MESSAGE_CHARS} characters")));
     }
     let model = body.model.filter(|m| MODELS.contains(&m.as_str()));
-    let (name, root): (String, String) = sqlx::query_as("SELECT name, root_file FROM projects WHERE id = $1")
+    let (name, root): (String, Option<String>) = sqlx::query_as("SELECT name, root_file FROM projects WHERE id = $1")
         .bind(project)
         .fetch_one(&state.pool)
         .await
         .map_err(ApiError::internal)?;
+    let root = root.unwrap_or_else(|| "main.tex".to_string());
     let (_, session) = history(&state, user, project).await?;
     let prompt = format!("{}\n\n{text}", context_text(&body.context));
     let run_id = Uuid::new_v4().simple().to_string();
