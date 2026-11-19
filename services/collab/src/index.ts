@@ -67,7 +67,11 @@ function loadPgConfig(): { connectionString?: string } {
   return {};
 }
 
-const pool = new Pool({ ...loadPgConfig(), max: 5 });
+// Idle connections stay open: a new TLS connection to the managed database
+// takes seconds, and every editor that opens a file waits for it.
+const pool = new Pool({ ...loadPgConfig(), max: 5, idleTimeoutMillis: 300_000, keepAlive: true });
+// A connection the database closes while idle must not take the server down.
+pool.on('error', (e) => console.error('[db] idle connection error:', e.message));
 
 // ---- document name parsing & path safety ----
 const UUID_RE =
