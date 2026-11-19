@@ -108,26 +108,28 @@ async function authenticate(token: string | undefined, documentName: string): Pr
   if (!token) throw new Error('missing token');
   const { projectId, path } = parseDocumentName(documentName); // forged docName dies here
   const tokenHash = createHash('sha256').update(token).digest('hex');
-  const client = await pool.connect();
-  try {
-    const s = await client.query<{ user_id: string }>(
-      'select user_id from sessions where token_hash = $1 and expires_at > now()',
-      [tokenHash],
-    );
-    if (s.rowCount === 0) throw new Error('invalid or expired session');
-    const userId: string = s.rows[0].user_id;
-    const role = await queryRole(projectId, userId);
-    if (role !== 'owner' && role !== 'editor' && role !== 'viewer') {
-      throw new Error('not authorized for this project');
-    }
-    // Never open (and later re-create) a file that does not exist: it was
-    // renamed or deleted.
-    const f = await client.query('select 1 from files where project_id = $1 and path = $2', [projectId, path]);
-    if (f.rowCount === 0) throw new Error('file not found');
-    return { userId, projectId, path, role };
-  } finally {
-    client.release();
+  // One round trip (each is ~0.3 s to a remote database): session, role, file.
+  const s = await pool.query<{ user_id: string; role: string | null; file_ok: boolean }>(
+    `select s.user_id,
+            case when p.owner_id = s.user_id then 'owner' else m.role end as role,
+            exists (select 1 from files f where f.project_id = $2 and f.path = $3) as file_ok
+     from sessions s
+     left join projects p on p.id = $2
+     left join project_members m on m.project_id = $2 and m.user_id = s.user_id
+     where s.token_hash = $1 and s.expires_at > now()`,
+    [tokenHash, projectId, path],
+  );
+  if (s.rowCount === 0) throw new Error('invalid or expired session');
+  const { user_id: userId, role, file_ok } = s.rows[0];
+  if (role !== 'owner' && role !== 'editor' && role !== 'viewer') {
+    throw new Error('not authorized for this project');
   }
+  // Never open (and later re-create) a file that does not exist: it was
+  // renamed or deleted.
+  if (!file_ok) throw new Error('file not found');
+  // The first messages re-check access: answer them from this.
+  roleCache.set(`${projectId}:${userId}`, { role, at: Date.now() });
+  return { userId, projectId, path, role };
 }
 
 /** Owner, or a member via project_members (viewer connections are read-only). */
@@ -179,23 +181,30 @@ function applyText(document: Document, text: string): void {
   }, 'thotex-merge');
 }
 
+/** The file and its stored Yjs state in one round trip (without the state before migration 018). */
+async function loadFileWithState(projectId: string, path: string): Promise<{ row: (Base & { id: string }) | null; state: Uint8Array | null }> {
+  try {
+    const r = await pool.query<{ id: string; content: string; u: string; state: Buffer | null }>(
+      `select f.id, f.content, f.updated_at::text as u, cs.state
+       from files f left join collab_states cs on cs.file_id = f.id
+       where f.project_id = $1 and f.path = $2`,
+      [projectId, path],
+    );
+    if (r.rowCount === 0) return { row: null, state: null };
+    const x = r.rows[0];
+    return { row: { id: x.id, content: x.content, updatedAt: x.u }, state: x.state ? new Uint8Array(x.state) : null };
+  } catch (e) {
+    console.error('[seed] state not loaded:', e instanceof Error ? e.message : e);
+    return { row: await loadFileRow(projectId, path), state: null };
+  }
+}
+
 async function loadFileRow(projectId: string, path: string): Promise<(Base & { id: string }) | null> {
   const r = await pool.query<{ id: string; content: string; u: string }>(
     'select id, content, updated_at::text as u from files where project_id = $1 and path = $2',
     [projectId, path],
   );
   return r.rowCount === 0 ? null : { id: r.rows[0].id, content: r.rows[0].content, updatedAt: r.rows[0].u };
-}
-
-/** The stored Yjs state of a file's document (null before migration 018 too). */
-async function loadState(fileId: string): Promise<Uint8Array | null> {
-  try {
-    const r = await pool.query<{ state: Buffer }>('select state from collab_states where file_id = $1', [fileId]);
-    return r.rowCount === 0 ? null : new Uint8Array(r.rows[0].state);
-  } catch (e) {
-    console.error('[seed] state not loaded:', e instanceof Error ? e.message : e);
-    return null;
-  }
 }
 
 /** Store the document's Yjs state inside the caller's transaction; never blocks saving the text. */
@@ -366,8 +375,7 @@ const server = new Server({
   async onLoadDocument({ document, documentName, context }) {
     const ctx = context as AuthContext;
     const ytext = document.getText(COLLAB_TEXT_NAME);
-    const row = await loadFileRow(ctx.projectId, ctx.path);
-    const state = row ? await loadState(row.id) : null;
+    const { row, state } = await loadFileWithState(ctx.projectId, ctx.path);
     if (row && state) {
       // The same document as before a restart: browsers that kept it sync
       // into it instead of adding their copy next to a new one.
