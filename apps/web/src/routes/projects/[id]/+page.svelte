@@ -1,4 +1,5 @@
 <script lang="ts">
+	import markUrl from '$lib/assets/brand/mark.webp';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
@@ -103,6 +104,7 @@
 	import Modal from '$lib/components/Modal.svelte';
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
 	import Icon, { type IconName } from '$lib/components/Icon.svelte';
+	import Art from '$lib/components/Art.svelte';
 	import ShareModal from '$lib/components/ShareModal.svelte';
 	import HistoryPanel from '$lib/components/HistoryPanel.svelte';
 	import HistoryView from '$lib/components/HistoryView.svelte';
@@ -2323,7 +2325,7 @@
 <div class="ide" class:focus={focusMode}>
 	<header class="topbar">
 		<a href="/projects" class="brand" title="All projects" aria-label="Back to all projects">
-			<span class="mark" aria-hidden="true">T</span>
+			<img class="mark" src={markUrl} alt="" aria-hidden="true" />
 		</a>
 		<nav class="menubar" aria-label="Application menu">
 			<Menu items={fileMenu} label="File" triggerClass="mb-btn" menubar={menubar('file')}>{#snippet trigger()}File{/snippet}</Menu>
@@ -2626,6 +2628,7 @@
 							{/key}
 						{:else if !filesLoading}
 							<div class="center empty-editor">
+								<Art name="empty-editor" size={144} />
 								<h2>No file open</h2>
 								<p>Pick a file from the tree{canWrite ? ', or start a new one' : ''}.</p>
 								<button hidden={!canWrite} class="btn primary" onclick={() => (pathDialog = { mode: 'new', initial: '' })}><Icon name="file-plus" /> New file</button>
@@ -2978,17 +2981,10 @@
 		text-decoration: none;
 	}
 	.mark {
-		display: grid;
-		place-items: center;
+		display: block;
 		width: 28px;
 		height: 28px;
 		border-radius: 8px;
-		background: var(--c-primary-solid);
-		color: var(--c-primary-fg);
-		font-family: var(--font-display);
-		font-weight: 700;
-		font-size: 17px;
-		box-shadow: inset 0 -3px 0 var(--c-accent-solid);
 	}
 	.menubar {
 		display: flex;

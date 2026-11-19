@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { SvelteSet } from 'svelte/reactivity';
 	import Icon, { type IconName } from './Icon.svelte';
+	import Art from '$lib/components/Art.svelte';
 	import Menu, { type MenuItem } from './Menu.svelte';
 
 	interface Props {
@@ -139,6 +140,7 @@
 	</div>
 	{#if rows.length === 0}
 		<div class="empty">
+			<Art name="empty-files" size={104} />
 			<p>No files yet.</p>
 			{#if !readOnly}
 				<button class="btn" onclick={() => onNewFile()}><Icon name="file-plus" /> New file</button>
@@ -228,6 +230,9 @@
 		padding: var(--space-6) var(--space-4);
 		text-align: center;
 		color: var(--c-muted);
+	}
+	.empty :global(.art) {
+		margin: 0 auto var(--space-2);
 	}
 	.tree {
 		list-style: none;

@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import Icon from './Icon.svelte';
+	import Art from '$lib/components/Art.svelte';
 	import type { ChatMessage } from '$lib/types';
 
 	interface Props {
@@ -80,7 +81,7 @@
 			<p class="hint">Loading…</p>
 		{:else if messages.length === 0}
 			<div class="empty">
-				<Icon name="users" size={22} />
+				<Art name="empty-chat" size={112} />
 				<p>No messages yet. Say hello to your collaborators.</p>
 			</div>
 		{:else}

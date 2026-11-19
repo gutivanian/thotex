@@ -1,4 +1,5 @@
 <script lang="ts">
+	import markUrl from '$lib/assets/brand/mark.webp';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { clearSession, getEmail } from '$lib/auth';
@@ -31,6 +32,7 @@
 	import { TEMPLATES, type ProjectTemplate } from '$lib/templates';
 	import { prefs, cycleTheme } from '$lib/prefs.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import Art from '$lib/components/Art.svelte';
 	import Menu, { type MenuItem } from '$lib/components/Menu.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import GithubToken from '$lib/components/GithubToken.svelte';
@@ -445,7 +447,7 @@
 
 <div class="shell">
 	<aside class="sidebar">
-		<a class="brand" href="/projects"><span class="mark" aria-hidden="true">T</span><span class="word">ThoTeX</span></a>
+		<a class="brand" href="/projects"><img class="mark" src={markUrl} alt="" aria-hidden="true" /><span class="word">ThoTeX</span></a>
 		<Menu items={newItems} label="New project" triggerClass="btn primary lg new-btn">
 			{#snippet trigger()}<Icon name="plus" /> New project{/snippet}
 		</Menu>
@@ -535,6 +537,7 @@
 			</div>
 		{:else if projects.length === 0}
 			<div class="state hero">
+				<Art name="empty-projects" size={160} />
 				<h2>Start your first <span class="ink">document</span>.</h2>
 				<p>Create a blank project, or open the example to see math, tables and cross references in action.</p>
 				<div class="starters">
@@ -864,17 +867,10 @@
 		padding: 0 var(--space-1);
 	}
 	.mark {
-		display: grid;
-		place-items: center;
+		display: block;
 		width: 30px;
 		height: 30px;
 		border-radius: 8px;
-		background: var(--c-primary-solid);
-		color: var(--c-primary-fg);
-		font-family: var(--font-display);
-		font-weight: 700;
-		font-size: 18px;
-		box-shadow: inset 0 -3px 0 var(--c-accent-solid);
 	}
 	.word {
 		font-family: var(--font-display);

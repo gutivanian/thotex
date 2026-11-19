@@ -15,6 +15,7 @@
 
 <script lang="ts">
 	import Icon from './Icon.svelte';
+	import Art from '$lib/components/Art.svelte';
 	import type { Suggestion } from '$lib/collab/suggestions';
 
 	interface Props {
@@ -196,7 +197,7 @@
 			<p class="hint">Open a file to review it.</p>
 		{:else if shown.length === 0 && !draft}
 			<div class="empty">
-				<Icon name="quote" size={22} />
+				<Art name="empty-comments" size={112} />
 				<p>
 					{#if filter === 'open'}
 						No open comments on this file.{#if canWrite}{' '}Select some text and press <strong>Comment</strong>.{/if}

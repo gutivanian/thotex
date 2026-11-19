@@ -26,6 +26,7 @@
 	import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 	import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 	import Icon from './Icon.svelte';
+	import Art from '$lib/components/Art.svelte';
 	import type { PdfBox } from '$lib/types';
 
 
@@ -379,9 +380,7 @@
 					<Icon name="alert-circle" size={28} />
 					<p class="error">{error}</p>
 				{:else}
-					<div class="sheet" aria-hidden="true">
-						<span></span><span></span><span></span><span class="short"></span>
-					</div>
+					<Art name="empty-pdf" size={136} />
 					<p>{busy ? 'Compiling…' : emptyMessage}</p>
 				{/if}
 			</div>
@@ -474,31 +473,6 @@
 	}
 	.error {
 		color: var(--c-error);
-	}
-	.sheet {
-		width: 120px;
-		height: 156px;
-		padding: 22px 18px;
-		display: flex;
-		flex-direction: column;
-		gap: 10px;
-		background: var(--c-panel);
-		border: 1px solid var(--c-border);
-		border-radius: 4px;
-		box-shadow: var(--shadow-md);
-	}
-	.sheet span {
-		height: 6px;
-		border-radius: 3px;
-		background: var(--c-raised);
-	}
-	.sheet span:first-child {
-		width: 60%;
-		height: 9px;
-		background: var(--c-primary-soft);
-	}
-	.sheet .short {
-		width: 45%;
 	}
 	.spinner {
 		width: 26px;

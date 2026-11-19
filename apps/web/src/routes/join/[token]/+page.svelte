@@ -1,4 +1,5 @@
 <script lang="ts">
+	import markUrl from '$lib/assets/brand/mark.webp';
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
@@ -51,7 +52,7 @@
 		<p>{error}</p>
 		<a class="btn primary" href="/projects">Go to your projects</a>
 	{:else}
-		<span class="mark" aria-hidden="true">T</span>
+		<img class="mark" src={markUrl} alt="" aria-hidden="true" />
 		<p>Joining project…</p>
 	{/if}
 </div>
@@ -79,16 +80,9 @@
 		max-width: 44ch;
 	}
 	.mark {
-		display: grid;
-		place-items: center;
+		display: block;
 		width: 40px;
 		height: 40px;
 		border-radius: 10px;
-		background: var(--c-primary-solid);
-		color: var(--c-primary-fg);
-		font-family: var(--font-display);
-		font-weight: 700;
-		font-size: 24px;
-		box-shadow: inset 0 -4px 0 var(--c-accent-solid);
 	}
 </style>

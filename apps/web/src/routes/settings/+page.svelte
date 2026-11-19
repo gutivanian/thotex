@@ -5,6 +5,7 @@
 	platform's GitHub App here once; everyone else only sees the sign-in.
 -->
 <script lang="ts">
+	import markUrl from '$lib/assets/brand/mark.webp';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import {
@@ -206,7 +207,7 @@
 
 <div class="settings">
 	<header class="topbar">
-		<a href="/projects" class="brand" title="All projects" aria-label="All projects"><span class="mark" aria-hidden="true">T</span></a>
+		<a href="/projects" class="brand" title="All projects" aria-label="All projects"><img class="mark" src={markUrl} alt="" aria-hidden="true" /></a>
 		<h1>Settings</h1>
 		<a class="back" href="/projects"><Icon name="arrow-left" size={14} /> Projects</a>
 	</header>
@@ -375,17 +376,10 @@
 		text-decoration: none;
 	}
 	.mark {
-		display: grid;
-		place-items: center;
+		display: block;
 		width: 32px;
 		height: 32px;
 		border-radius: 8px;
-		background: var(--c-primary-solid);
-		color: var(--c-primary-fg);
-		font-family: var(--font-display);
-		font-weight: 700;
-		font-size: 19px;
-		box-shadow: inset 0 -3px 0 var(--c-accent-solid);
 	}
 	.back {
 		display: inline-flex;

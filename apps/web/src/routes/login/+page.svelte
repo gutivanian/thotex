@@ -1,10 +1,14 @@
 <script lang="ts">
+	import markUrl from '$lib/assets/brand/mark.webp';
+	import hero640 from '$lib/assets/brand/hero-640.webp';
+	import hero1200 from '$lib/assets/brand/hero-1200.webp';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { getToken, setSession } from '$lib/auth';
 	import { ApiError, login, register } from '$lib/api';
 	import { prefs, cycleTheme } from '$lib/prefs.svelte';
 	import Icon from '$lib/components/Icon.svelte';
+	import Art from '$lib/components/Art.svelte';
 
 	let mode = $state<'login' | 'register'>('login');
 	let email = $state('');
@@ -85,7 +89,7 @@
 
 <div class="page">
 	<header class="nav">
-		<span class="brand"><span class="mark" aria-hidden="true">T</span>ThoTeX</span>
+		<span class="brand"><img class="mark" src={markUrl} alt="" aria-hidden="true" />ThoTeX</span>
 		<button class="icon-btn" onclick={cycleTheme} aria-label={`Theme: ${prefs.theme}`} title={`Theme: ${prefs.theme}`}>
 			<Icon name={prefs.theme === 'dark' ? 'moon' : prefs.theme === 'light' ? 'sun' : 'monitor'} />
 		</button>
@@ -99,10 +103,11 @@
 				Source on the left, typeset PDF on the right. XeLaTeX compiles, live co-editing, and every file stays plain LaTeX you can take anywhere.
 			</p>
 			<ul class="points">
-				<li><Icon name="refresh" /> One-key recompile with structured error logs</li>
-				<li><Icon name="users" /> Real-time collaboration on any file</li>
-				<li><Icon name="outline" /> Outline, project search and word count</li>
+				<li><Art name="feature-compile" size={44} /> One-key recompile with structured error logs</li>
+				<li><Art name="feature-collab" size={44} /> Real-time collaboration on any file</li>
+				<li><Art name="feature-outline" size={44} /> Outline, project search and word count</li>
 			</ul>
+			<img class="hero-art" src={hero1200} srcset={`${hero640} 640w, ${hero1200} 1200w`} sizes="(max-width: 900px) 0px, 640px" width="1200" height="800" alt="" aria-hidden="true" decoding="async" />
 		</section>
 
 		<section class="card" aria-labelledby="form-title">
@@ -187,16 +192,10 @@
 		letter-spacing: -0.02em;
 	}
 	.mark {
-		display: grid;
-		place-items: center;
+		display: block;
 		width: 30px;
 		height: 30px;
 		border-radius: 8px;
-		background: var(--c-primary-solid);
-		color: var(--c-primary-fg);
-		font-weight: 700;
-		font-size: 18px;
-		box-shadow: inset 0 -3px 0 var(--c-accent-solid);
 	}
 	main {
 		flex: 1;
@@ -245,8 +244,12 @@
 		gap: var(--space-2);
 		font-size: 14px;
 	}
-	.points :global(.icon) {
-		color: var(--c-accent-text);
+	.hero-art {
+		display: block;
+		width: 100%;
+		max-width: 560px;
+		height: auto;
+		margin-top: var(--space-6);
 	}
 	.card {
 		padding: var(--space-6);
@@ -358,7 +361,8 @@
 			gap: var(--space-8);
 			padding-top: var(--space-6);
 		}
-		.points {
+		.points,
+		.hero-art {
 			display: none;
 		}
 		.nav {

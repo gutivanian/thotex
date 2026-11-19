@@ -3,11 +3,13 @@
 	Mobile first: one column, the editor illustration simplifies on phones.
 -->
 <script lang="ts">
+	import markUrl from '$lib/assets/brand/mark.webp';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { getToken } from '$lib/auth';
 	import { prefs, cycleTheme } from '$lib/prefs.svelte';
-	import Icon, { type IconName } from '$lib/components/Icon.svelte';
+	import Icon from '$lib/components/Icon.svelte';
+	import Art, { type ArtName } from '$lib/components/Art.svelte';
 
 	let signedIn = $state(true);
 
@@ -16,15 +18,15 @@
 		else signedIn = false;
 	});
 
-	const FEATURES: { icon: IconName; title: string; text: string }[] = [
-		{ icon: 'users', title: 'Write together', text: 'Live co-editing, comments, chat and tracked changes on every file.' },
-		{ icon: 'refresh', title: 'Fast compiles', text: 'Incremental XeLaTeX, pdfLaTeX or LuaLaTeX with readable error logs and SyncTeX.' },
-		{ icon: 'arrow-left-right', title: 'Compare versions', text: 'A PDF with every change since a version, a date or a branch marked.' },
-		{ icon: 'book', title: 'References', text: 'Find papers, cite by DOI or arXiv, import from Zotero, Mendeley and BibTeX.' },
-		{ icon: 'git-branch', title: 'Git and GitHub', text: 'Clone, branch and push, or keep a GitHub repository in sync.' },
-		{ icon: 'sparkle', title: 'AI help', text: 'Plain-language explanations of errors and help polishing your writing.' },
-		{ icon: 'external', title: 'Export anywhere', text: 'PDF, HTML, OpenDocument, an arXiv-ready package or the source as ZIP.' },
-		{ icon: 'target', title: 'Yours to host', text: 'Self-hosted, sandboxed compiles, plain LaTeX files you can always take with you.' }
+	const FEATURES: { art: ArtName; title: string; text: string }[] = [
+		{ art: 'feature-collab', title: 'Write together', text: 'Live co-editing, comments, chat and tracked changes on every file.' },
+		{ art: 'feature-compile', title: 'Fast compiles', text: 'Incremental XeLaTeX, pdfLaTeX or LuaLaTeX with readable error logs and SyncTeX.' },
+		{ art: 'feature-compare', title: 'Compare versions', text: 'A PDF with every change since a version, a date or a branch marked.' },
+		{ art: 'feature-references', title: 'References', text: 'Find papers, cite by DOI or arXiv, import from Zotero, Mendeley and BibTeX.' },
+		{ art: 'feature-git', title: 'Git and GitHub', text: 'Clone, branch and push, or keep a GitHub repository in sync.' },
+		{ art: 'feature-ai', title: 'AI help', text: 'Plain-language explanations of errors and help polishing your writing.' },
+		{ art: 'feature-export', title: 'Export anywhere', text: 'PDF, HTML, OpenDocument, an arXiv-ready package or the source as ZIP.' },
+		{ art: 'feature-host', title: 'Yours to host', text: 'Self-hosted, sandboxed compiles, plain LaTeX files you can always take with you.' }
 	];
 
 	const STEPS: { title: string; text: string }[] = [
@@ -41,13 +43,13 @@
 
 {#if signedIn}
 	<div class="boot" aria-busy="true">
-		<span class="mark" aria-hidden="true">T</span>
+		<img class="mark" src={markUrl} alt="" aria-hidden="true" />
 		<span class="sr-only">Loading ThoTeX…</span>
 	</div>
 {:else}
 	<a class="skip" href="#main">Skip to content</a>
 	<header class="nav">
-		<a class="brand" href="/" aria-label="ThoTeX home"><span class="mark" aria-hidden="true">T</span><span>ThoTeX</span></a>
+		<a class="brand" href="/" aria-label="ThoTeX home"><img class="mark" src={markUrl} alt="" aria-hidden="true" /><span>ThoTeX</span></a>
 		<nav class="links" aria-label="Sections">
 			<a href="#features">Features</a>
 			<a href="#how">How it works</a>
@@ -108,7 +110,7 @@ Energy and mass are
 			<ul class="grid">
 				{#each FEATURES as f (f.title)}
 					<li class="feature">
-						<span class="ficon"><Icon name={f.icon} size={18} /></span>
+						<Art name={f.art} size={56} class="ficon" />
 						<h3>{f.title}</h3>
 						<p>{f.text}</p>
 					</li>
@@ -138,7 +140,7 @@ Energy and mass are
 	</main>
 
 	<footer class="foot">
-		<span class="brand small"><span class="mark" aria-hidden="true">T</span>ThoTeX</span>
+		<span class="brand small"><img class="mark" src={markUrl} alt="" aria-hidden="true" />ThoTeX</span>
 		<span class="muted">Collaborative LaTeX, self-hosted.</span>
 		<a href="/login">Sign in</a>
 	</footer>
@@ -151,14 +153,10 @@ Energy and mass are
 		place-items: center;
 	}
 	.mark {
-		display: inline-grid;
-		place-items: center;
+		display: block;
 		width: 32px;
 		height: 32px;
 		border-radius: 9px;
-		background: linear-gradient(135deg, var(--c-primary), var(--c-accent));
-		color: var(--c-primary-fg);
-		font: 700 18px var(--font-display);
 	}
 	.boot .mark {
 		width: 40px;
@@ -205,7 +203,6 @@ Energy and mass are
 	.brand.small .mark {
 		width: 24px;
 		height: 24px;
-		font-size: 14px;
 		border-radius: 7px;
 	}
 	.links {
@@ -435,14 +432,10 @@ Energy and mass are
 		border-radius: var(--radius-xl);
 		background: var(--c-panel);
 	}
-	.ficon {
-		display: inline-grid;
-		place-items: center;
-		width: 36px;
-		height: 36px;
-		border-radius: 10px;
-		background: var(--c-primary-soft);
-		color: var(--c-primary-text);
+	.feature :global(.ficon) {
+		width: 56px;
+		height: 56px;
+		margin-left: -4px;
 	}
 	h3 {
 		margin: var(--space-3) 0 var(--space-1);
