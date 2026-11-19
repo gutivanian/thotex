@@ -8,7 +8,6 @@
 //! or rely on the fallback to /home/hatch/.config/thotex/pg.env (mode 600).
 
 mod access;
-mod agent;
 mod ai;
 mod archive;
 mod auth;
@@ -125,7 +124,6 @@ async fn main() {
         .merge(refs::routes())
         .merge(linked::routes())
         .merge(ide::routes())
-        .merge(agent::routes())
         .merge(tex::routes())
         .merge(oauth::api_routes())
         // Unknown API paths answer with the JSON envelope, never the SPA.

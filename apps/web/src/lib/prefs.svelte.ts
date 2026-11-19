@@ -33,9 +33,6 @@ export interface Prefs {
 	livePreview: boolean;
 	/** Editor colour theme (lib/editorThemes.ts); 'thotex' follows the app. */
 	editorTheme: string;
-	/** Claude panel on the right of the editor. */
-	agentOpen: boolean;
-	agentWidth: number;
 }
 
 const KEY = 'thotex_prefs';
@@ -58,9 +55,7 @@ const DEFAULTS: Prefs = {
 	chktex: true,
 	badBoxes: false,
 	livePreview: false,
-	editorTheme: 'thotex',
-	agentOpen: false,
-	agentWidth: 400
+	editorTheme: 'thotex'
 };
 
 function load(): Prefs {

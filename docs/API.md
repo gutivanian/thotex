@@ -1674,8 +1674,8 @@ With the project open in ThoTeX, the MCP client works with that editor the
 way an IDE extension does (in memory, per user; `crates/api/src/ide.rs`):
 - `GET /api/v1/ide/events?tab=<id>` (SSE, keep-alive 20 s): the editor tab's
   command stream — `hello`, `open_file {path, line}`, `review {id, path,
-  old, new, summary}`, `review_closed {id}`, `files_changed {paths}`, `build_done
-  {build_id}` (a compile from MCP finished). The tab exists while the stream is open.
+  old, new, summary}`, `review_closed {id}`, `files_changed {paths}`. The
+  tab exists while the stream is open.
 - `POST /api/v1/ide/state {tab, focused, state}`: the tab's state —
   `{project_id, project_name, root_file, path, selection: {text, truncated,
   start: {line, col}, end}, open_files, unsaved, build: {status,
@@ -1691,31 +1691,6 @@ way an IDE extension does (in memory, per user; `crates/api/src/ide.rs`):
 - `GET /api/v1/ide/status` → `{connected, client, seconds_ago, tabs}`:
   an MCP client called in the last 10 minutes (`clientInfo.name` from
   `initialize`).
-
-### Claude panel (the user's Claude Code, driven from the editor)
-The chat next to the editor (a tab on a phone) runs on Claude Code on the
-user's own computer, signed in there; ThoTeX never calls Anthropic or sees
-Claude credentials (`crates/api/src/agent.rs`, in memory plus `agent_chats`).
-- `GET /api/v1/agent/thotex-agent.mjs`: the runner (Node 18+). `node
-  thotex-agent.mjs --url <server> --token <personal token>` (remembered in
-  `~/.thotex-agent.json`). Per message it runs `claude -p` with Claude Code's
-  own tools off (`--tools ""`) and only this server's MCP tools allowed.
-- Runner, personal token: `GET /api/v1/agent/runner?name=` (SSE: `hello
-  {active}`, `run {run, project_id, prompt, system, session, model}`, `stop
-  {run}`; the newest runner of a user wins) and `POST
-  /api/v1/agent/runner/events {run, events}` with `session {id}`, `text`,
-  `thinking`, `break`, `tool {id, name, input}`, `tool_result {id, error,
-  text}`, `done {error}` → `{ok, stop}`; 404 for an unknown run. A run whose
-  runner is gone for 60 s ends.
-- Editor, session: `GET /api/v1/agent/status` → `{runner: {connected,
-  name}}`; `GET /api/v1/projects/{id}/agent` → `{items, resumable, running,
-  runner, models}`; `POST … {text ≤ 20000, model: opus|sonnet|haiku|null,
-  context: {path, selection}}` → `{run}` (409 `NO_RUNNER`, `AGENT_BUSY`);
-  `POST …/agent/stop` (also takes its diffs off the editor); `DELETE …`
-  forgets the conversation (409 while running); `GET …/agent/events` (SSE:
-  `hello {running, items, runner}`, `turn {items}`, the runner's events,
-  `done {items}`, `runner {runner}`). Items: `user {text, ctx}`, `text`,
-  `thinking`, `tool {id, name, input, result: {error, text}}`, `error`.
 
 ### GitHub sync
 The browser sends the user's GitHub token in `X-GitHub-Token` with each
