@@ -219,6 +219,14 @@
 		}
 	}
 
+	/** Opened while the page loads when this project was live last time: the likely first file's shared document. */
+	let earlyCollab: { path: string; session: ReturnType<typeof createCollabProvider> } | null = null;
+	/** The likely first file, fetched while the page loads. */
+	let prefetched: { path: string; file: Promise<Awaited<ReturnType<typeof getFileVersioned>> | null> } | null = null;
+	const liveKey = $derived(`thotex_live_${projectId}`);
+	/** Index the other files once the first live document is in sync. */
+	let refIndexAfterSync = false;
+
 	function enableCollab() {
 		if (!activePath) return;
 		const token = getToken();
@@ -229,9 +237,17 @@
 		teardownCollab();
 		collabError = null;
 		const path = activePath;
-		const session = createCollabProvider(docNameFor(projectId, path), token, {
-			user: { name: me?.display_name || me?.email || email || 'Collaborator', color: userColor(me?.user_id ?? email ?? '') }
-		});
+		const user = { name: me?.display_name || me?.email || email || 'Collaborator', color: userColor(me?.user_id ?? email ?? '') };
+		const early = earlyCollab?.path === path ? earlyCollab.session : null;
+		if (!early) earlyCollab?.session.destroy();
+		earlyCollab = null;
+		if (early) early.provider.setAwarenessField('user', user);
+		const session = early ?? createCollabProvider(docNameFor(projectId, path), token, { user });
+		try {
+			localStorage.setItem(liveKey, '1');
+		} catch {
+			/* storage unavailable */
+		}
 		// The server drops the connection when our access changed (removed or
 		// role changed): pick up the new role before the reconnect lands.
 		session.provider.on('close', (e: { event?: { reason?: string } }) => {
@@ -257,16 +273,7 @@
 		// empty document.
 		let syncedOnce = false;
 		collabSyncing = true;
-		clearTimeout(collabSyncTimer);
-		collabSyncTimer = setTimeout(() => {
-			if (collabSession !== session || !collabSyncing) return;
-			teardownCollab();
-			toast('Live editing could not connect — edits are saved normally.', 'error');
-			void reloadFile(path).then(() => {
-				if (activePath === path) editorKey += 1;
-			});
-		}, 12_000);
-		session.provider.on('synced', () => {
+		const onSynced = () => {
 			if (!syncedOnce && buffers[path]) {
 				syncedOnce = true;
 				// The editor mounts after this with the shared text as its
@@ -280,8 +287,24 @@
 				clearTimeout(collabSyncTimer);
 				editorKey += 1;
 			}
-		});
+			if (refIndexAfterSync) {
+				refIndexAfterSync = false;
+				void rebuildRefIndex();
+			}
+		};
+		clearTimeout(collabSyncTimer);
+		collabSyncTimer = setTimeout(() => {
+			if (collabSession !== session || !collabSyncing) return;
+			teardownCollab();
+			toast('Live editing could not connect — edits are saved normally.', 'error');
+			void reloadFile(path).then(() => {
+				if (activePath === path) editorKey += 1;
+			});
+		}, 12_000);
+		session.provider.on('synced', onSynced);
 		collabSession = session;
+		// Opened early and already in sync: no 'synced' event will come.
+		if (early && early.provider.isSynced) onSynced();
 		const store = new SuggestionStore(session.ydoc, session.ytext);
 		suggestStore = store;
 		stopSuggestWatch?.();
@@ -348,6 +371,11 @@
 		collabOn = false;
 		collabSyncing = false;
 		clearTimeout(collabSyncTimer);
+		if (refIndexAfterSync) {
+			// Live editing did not come up: index anyway.
+			refIndexAfterSync = false;
+			void rebuildRefIndex();
+		}
 	}
 
 	async function disableCollab() {
@@ -603,6 +631,7 @@
 	onDestroy(() => {
 		stopPolling();
 		teardownCollab();
+		earlyCollab?.session.destroy();
 		clearTimeout(saveTimer);
 		clearTimeout(autoCompileTimer);
 		if (pdfUrl) URL.revokeObjectURL(pdfUrl);
@@ -613,6 +642,19 @@
 	async function init() {
 		filesLoading = true;
 		filesError = null;
+		// Start on the likely first file at once instead of after the project
+		// details: its text, and its live document if the project was live.
+		let guess = 'main.tex';
+		let wasLive = false;
+		try {
+			guess = localStorage.getItem(rootKey) || guess;
+			wasLive = localStorage.getItem(liveKey) === '1';
+		} catch {
+			/* storage unavailable */
+		}
+		prefetched = { path: guess, file: getFileVersioned(projectId, guess).catch(() => null) };
+		const token = getToken();
+		if (wasLive && token) earlyCollab = { path: guess, session: createCollabProvider(docNameFor(projectId, guess), token) };
 		try {
 			const [projResult, filesResult, meResult, buildsResult, membersResult, pending] = await Promise.all([
 				getProject(projectId).then((p) => ({ ok: true as const, p })).catch((e) => ({ ok: false as const, e })),
@@ -665,10 +707,23 @@
 			if (lastOk) void loadArtifact(lastOk.build_id, lastOk.root_file.replace(/\.tex$/i, '.pdf'), true);
 			const toOpen = texFiles.includes(rootFile) ? rootFile : (texFiles[0] ?? files[0]?.path);
 			if (toOpen) await openFile(toOpen);
-			// After the open, so the root file is read from its buffer, not fetched twice.
-			void rebuildRefIndex();
+			prefetched = null;
 			// Shared projects edit in real time, like Overleaf.
-			if ((shared || suggesting || pending.length > 0) && activePath && !binaryPaths.has(activePath)) enableCollab();
+			const live = (shared || suggesting || pending.length > 0) && activePath && !binaryPaths.has(activePath);
+			if (live) enableCollab();
+			else {
+				earlyCollab?.session.destroy();
+				earlyCollab = null;
+				try {
+					localStorage.setItem(liveKey, '0');
+				} catch {
+					/* storage unavailable */
+				}
+			}
+			// The other files (labels and citations for completion) once the
+			// editor is up, so they do not hold up the first file.
+			if (live && collabSyncing) refIndexAfterSync = true;
+			else void rebuildRefIndex();
 		} catch (e) {
 			if (!sessionExpired(e)) filesError = errMsg(e);
 		} finally {
@@ -701,7 +756,8 @@
 		if (!buffers[path]) {
 			contentLoading = true;
 			try {
-				const f = await getFileVersioned(projectId, path);
+				const pre = prefetched?.path === path ? await prefetched.file : null;
+				const f = pre ?? (await getFileVersioned(projectId, path));
 				buffers[path] = { content: f.content, saved: f.content, version: f.updated_at };
 			} catch (e) {
 				fail(`Could not open ${path}`, e);
@@ -1249,14 +1305,16 @@
 	async function rebuildRefIndex() {
 		const wanted = filePaths.filter((p) => /\.(tex|bib)$/i.test(p) && !binaryPaths.has(p));
 		for (const p of [...refTexts.keys()]) if (!wanted.includes(p)) refTexts.delete(p);
+		// A few at a time: the API and the live document share the server.
+		const queue = wanted.filter((p) => !buffers[p] && !refTexts.has(p));
 		await Promise.all(
-			wanted
-				.filter((p) => !buffers[p] && !refTexts.has(p))
-				.map((p) =>
-					getFileContent(projectId, p)
+			Array.from({ length: Math.min(4, queue.length) }, async () => {
+				for (let p = queue.shift(); p !== undefined; p = queue.shift()) {
+					await getFileContent(projectId, p)
 						.then((c) => refTexts.set(p, c))
-						.catch(() => {})
-				)
+						.catch(() => {});
+				}
+			})
 		);
 		const labels = [];
 		const cites = [];
