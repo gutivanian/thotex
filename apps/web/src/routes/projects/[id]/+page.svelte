@@ -303,8 +303,6 @@
 		}, 12_000);
 		session.provider.on('synced', onSynced);
 		collabSession = session;
-		// Opened early and already in sync: no 'synced' event will come.
-		if (early && early.provider.isSynced) onSynced();
 		const store = new SuggestionStore(session.ydoc, session.ytext);
 		suggestStore = store;
 		stopSuggestWatch?.();
@@ -329,6 +327,8 @@
 		// table and a local copy would duplicate the seed).
 		buffers[path] = { content: '', saved: '' };
 		editorKey += 1;
+		// Opened early and already in sync: no 'synced' event will come.
+		if (early && early.provider.isSynced) onSynced();
 	}
 
 	/** Re-read our role after the server reported an access change. True while we still have access. */
