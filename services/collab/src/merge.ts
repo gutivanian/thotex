@@ -164,3 +164,28 @@ export function spanEdit(from: string, to: string): { index: number; remove: num
 	while (s < from.length - p && s < to.length - p && from[from.length - 1 - s] === to[to.length - 1 - s]) s++;
 	return { index: p, remove: from.length - p - s, insert: to.slice(p, to.length - s) };
 }
+
+/**
+ * A browser that kept its document across a server restart syncs its old
+ * copy into the freshly seeded one, and the text comes out twice: the seed
+ * and the browser's copy (the seed may have been doubled before). Returns
+ * the browser's copy when `content` is that, else null.
+ */
+export function undouble(seed: string, content: string): string | null {
+  if (!seed || content.length < seed.length * 1.5) return null;
+  const similar = (s: string) => {
+    if (Math.abs(s.length - seed.length) > seed.length * 0.2) return false;
+    const e = spanEdit(seed, s);
+    return !e || Math.max(e.remove, e.insert.length) <= seed.length * 0.5;
+  };
+  // Yjs orders the two root inserts by client id: seed first or last.
+  if (content.startsWith(seed)) {
+    const rest = content.slice(seed.length);
+    if (similar(rest)) return rest;
+  }
+  if (content.endsWith(seed)) {
+    const rest = content.slice(0, content.length - seed.length);
+    if (similar(rest)) return rest;
+  }
+  return null;
+}

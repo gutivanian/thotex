@@ -13,8 +13,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { Server, type Document } from '@hocuspocus/server';
 import { Pool } from 'pg';
-import { merge3, spanEdit } from './merge.js';
-import { loadSuggestions, storeSuggestions } from './suggestions.js';
+import * as Y from 'yjs';
+import { merge3, spanEdit, undouble } from './merge.js';
+import { SUGGESTIONS_MAP, loadSuggestions, storeSuggestions } from './suggestions.js';
 
 const HOST = process.env.COLLAB_HOST ?? '127.0.0.1';
 const PORT = Number(process.env.COLLAB_PORT ?? 1234);
@@ -160,6 +161,8 @@ interface Base {
   updatedAt: string;
 }
 const bases = new Map<string, Base>();
+/** Documents seeded from the files table, with the seed, until their first store. */
+const seeded = new Map<string, string>();
 
 /** Replace the shared text with `text` as one minimal edit (broadcast to clients). */
 function applyText(document: Document, text: string): void {
@@ -172,12 +175,39 @@ function applyText(document: Document, text: string): void {
   }, 'thotex-merge');
 }
 
-async function loadFileRow(projectId: string, path: string): Promise<Base | null> {
-  const r = await pool.query<{ content: string; u: string }>(
-    'select content, updated_at::text as u from files where project_id = $1 and path = $2',
+async function loadFileRow(projectId: string, path: string): Promise<(Base & { id: string }) | null> {
+  const r = await pool.query<{ id: string; content: string; u: string }>(
+    'select id, content, updated_at::text as u from files where project_id = $1 and path = $2',
     [projectId, path],
   );
-  return r.rowCount === 0 ? null : { content: r.rows[0].content, updatedAt: r.rows[0].u };
+  return r.rowCount === 0 ? null : { id: r.rows[0].id, content: r.rows[0].content, updatedAt: r.rows[0].u };
+}
+
+/** The stored Yjs state of a file's document (null before migration 018 too). */
+async function loadState(fileId: string): Promise<Uint8Array | null> {
+  try {
+    const r = await pool.query<{ state: Buffer }>('select state from collab_states where file_id = $1', [fileId]);
+    return r.rowCount === 0 ? null : new Uint8Array(r.rows[0].state);
+  } catch (e) {
+    console.error('[seed] state not loaded:', e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+/** Store the document's Yjs state inside the caller's transaction; never blocks saving the text. */
+async function persistState(client: import('pg').PoolClient, document: Document, fileId: string): Promise<void> {
+  await client.query('savepoint state');
+  try {
+    await client.query(
+      `insert into collab_states (file_id, state, updated_at) values ($1, $2, now())
+       on conflict (file_id) do update set state = excluded.state, updated_at = now()`,
+      [fileId, Buffer.from(Y.encodeStateAsUpdate(document))],
+    );
+    await client.query('release savepoint state');
+  } catch (e) {
+    await client.query('rollback to savepoint state').catch(() => {});
+    console.error('[store] state not saved:', e instanceof Error ? e.message : e);
+  }
 }
 
 /**
@@ -204,6 +234,16 @@ async function storeDocument(documentName: string, document: Document, userId: s
       return;
     }
     let content = document.getText(COLLAB_TEXT_NAME).toString();
+    const seed = seeded.get(documentName);
+    if (seed !== undefined) {
+      seeded.delete(documentName);
+      const single = undouble(seed, content);
+      if (single !== null) {
+        console.log(`[store] ${documentName}: a browser's old copy doubled the text; kept one (${single.length} chars)`);
+        applyText(document, single);
+        content = single;
+      }
+    }
     const base = bases.get(documentName);
     if (base && r.rows[0].u !== base.updatedAt) {
       const merged = merge3(base.content, content, r.rows[0].content);
@@ -216,6 +256,7 @@ async function storeDocument(documentName: string, document: Document, userId: s
     }
     if (content === r.rows[0].content) {
       await persistSuggestions(client, document, projectId, r.rows[0].id, content);
+      await persistState(client, document, r.rows[0].id);
       await client.query('commit');
       bases.set(documentName, { content, updatedAt: r.rows[0].u });
       return;
@@ -226,6 +267,7 @@ async function storeDocument(documentName: string, document: Document, userId: s
       [projectId, path, content],
     );
     await persistSuggestions(client, document, projectId, r.rows[0].id, content);
+    await persistState(client, document, r.rows[0].id);
     await client.query('commit');
     bases.set(documentName, { content, updatedAt: w.rows[0].u });
   } catch (e) {
@@ -321,9 +363,27 @@ const server = new Server({
     const ctx = context as AuthContext;
     const ytext = document.getText(COLLAB_TEXT_NAME);
     const row = await loadFileRow(ctx.projectId, ctx.path);
-    if (ytext.length === 0 && row && row.content.length > 0) {
+    const state = row ? await loadState(row.id) : null;
+    if (row && state) {
+      // The same document as before a restart: browsers that kept it sync
+      // into it instead of adding their copy next to a new one.
+      Y.applyUpdate(document, state);
+      if (ytext.toString() !== row.content) {
+        // Written outside live editing since (API, git): one minimal edit,
+        // and the tracked changes are placed again from the table below.
+        const map = document.getMap(SUGGESTIONS_MAP);
+        document.transact(() => {
+          for (const k of [...map.keys()]) map.delete(k);
+        }, 'thotex-merge');
+        applyText(document, row.content);
+        console.log(`[seed] ${documentName} <- state, then the newer file`);
+      } else {
+        console.log(`[seed] ${documentName} <- state (${row.content.length} chars)`);
+      }
+    } else if (ytext.length === 0 && row && row.content.length > 0) {
       // Fresh document: seed from the files table once.
       ytext.insert(0, row.content);
+      seeded.set(documentName, row.content);
       console.log(`[seed] ${documentName} <- files (${row.content.length} chars)`);
     }
     if (row) bases.set(documentName, { content: ytext.toString(), updatedAt: row.updatedAt });
@@ -359,6 +419,7 @@ const server = new Server({
 
   async afterUnloadDocument({ documentName }) {
     bases.delete(documentName);
+    seeded.delete(documentName);
   },
 
   async onStoreDocument({ document, documentName, lastContext }) {

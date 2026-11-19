@@ -1,7 +1,7 @@
 // Run: npx tsx --test src/merge.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diffLines, merge3, spanEdit } from './merge.js';
+import { diffLines, merge3, spanEdit, undouble } from './merge.js';
 
 const L = (...l: string[]) => l.join('\n');
 
@@ -67,4 +67,16 @@ test('merge3 restore over edits: theirs replaces, unrelated ours kept', () => {
 test('spanEdit', () => {
 	assert.deepEqual(spanEdit('hello world', 'hello brave world'), { index: 6, remove: 0, insert: 'brave ' });
 	assert.equal(spanEdit('same', 'same'), null);
+});
+
+test('undouble keeps the browser copy of a doubled seed', () => {
+  const seed = L('\\documentclass{article}', '\\begin{document}', 'Hello world.', '\\end{document}', '');
+  const edited = seed.replace('Hello world.', 'Hello world, again.');
+  assert.equal(undouble(seed, seed + edited), edited);
+  assert.equal(undouble(seed, edited + seed), edited);
+  assert.equal(undouble(seed, seed + seed), seed);
+  // Not a doubling: ordinary edits, or a different text appended.
+  assert.equal(undouble(seed, edited), null);
+  assert.equal(undouble(seed, seed + 'x'.repeat(seed.length)), null);
+  assert.equal(undouble('', 'abc'), null);
 });
