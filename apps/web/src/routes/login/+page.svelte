@@ -89,7 +89,7 @@
 
 <div class="page">
 	<header class="nav">
-		<span class="brand"><Logo height={28} />ThoTeX</span>
+		<span class="brand"><Logo height={28} motion="intro" />ThoTeX</span>
 		<button class="icon-btn" onclick={cycleTheme} aria-label={`Theme: ${prefs.theme}`} title={`Theme: ${prefs.theme}`}>
 			<Icon name={prefs.theme === 'dark' ? 'moon' : prefs.theme === 'light' ? 'sun' : 'monitor'} />
 		</button>

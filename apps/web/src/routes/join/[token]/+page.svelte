@@ -52,7 +52,7 @@
 		<p>{error}</p>
 		<a class="btn primary" href="/projects">Go to your projects</a>
 	{:else}
-		<Logo height={44} />
+		<Logo height={44} motion="loop" />
 		<p>Joining project…</p>
 	{/if}
 </div>

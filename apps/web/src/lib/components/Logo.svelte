@@ -1,6 +1,14 @@
-<!-- Logo — "TeX" whose T is the ibis of Thoth. `icon` shows that T alone, for narrow places. -->
+<!--
+	Logo — "TeX" whose T is the ibis of Thoth. `icon` shows that T alone, for narrow
+	places. `motion`: `intro` pecks the E into its lowered place once (and again when
+	a surrounding link is hovered); `loop` keeps pecking, for loading screens.
+-->
 <script lang="ts">
-	let { height = 28, icon = false }: { height?: number; icon?: boolean } = $props();
+	let {
+		height = 28,
+		icon = false,
+		motion = 'none'
+	}: { height?: number; icon?: boolean; motion?: 'none' | 'intro' | 'loop' } = $props();
 
 	const T =
 		'M90.3 435.4C69.8 433.5 67 410.7 85.9 400.8C87.8 399.9 93 397.7 97.7 396C123.1 386.7 131.6 377.7 134.8 356.4C136.5 344.5 137.5 147.6 135.8 139.3C131 115.3 119.4 105.2 97 105.3C69.9 105.3 48.1 119.1 31.3 147C24.7 157.8 20.7 161.1 14 161.2C9.4 161.3 7.2 160 5.4 156.5C3.4 152.7 3.6 150.5 7 136.5C11.3 118.6 12.8 110.6 14.6 94.7C16.2 80.2 15.3 53.6 12.6 39.9L11.3 33.1L12.5 31.6L13.7 30L35.5 30.3C58.8 30.7 122.8 29.8 136.7 29C160.2 27.6 170.8 25.4 194.5 16.6C219.7 7.4 233.4 4.4 251.7 4.4C281.6 4.3 303.6 12.6 323 31.3L328.3 36.3L333.7 36.9C395.4 43.9 441.7 63.1 479.2 97.2C498.9 115.2 519.5 149.8 513.6 155.2C511.9 156.7 510.9 156.1 503 148.4C488.4 134 484.7 130.9 471 121.7C451.3 108.6 427 98.6 402.3 93.6C388.6 90.8 384.9 90.3 371.7 89.2C306.5 84.2 268.3 104.2 260.1 147.7C259.1 153.3 258.5 345.9 259.5 356.5C261.6 379.1 267.3 386.7 289.1 396C304.1 402.5 308.3 406.4 309.5 414.5C310.9 424.2 305.5 432.3 296.2 434.7C293.1 435.5 98.6 436.2 90.3 435.4ZM210 163.7C210 152.1 210.5 146.1 212.1 138.3C218 108.4 239.4 88 273 80C276.7 79.1 280 78.3 280.4 78.2C281.9 77.8 280.7 77 276.6 75.8C270.7 73.9 266.5 72 262.7 69.3C248.4 59.1 249.4 40 264.7 31.6C266.6 30.6 268.2 29.5 268.2 29.3C267.9 26.6 247.9 26.5 238 29.1C201.9 38.8 180.4 68.9 183.9 105C185.2 117.7 188.6 128.2 199.5 152.5C202 158.1 205 165 206.1 167.7C209.9 177.2 210 177.1 210 163.7ZM296.6 50.2C303.9 45.4 300 34.3 291.1 34.4C281.7 34.5 279.4 48 288.3 51.3C290.9 52.2 294.2 51.8 296.6 50.2Z';
@@ -13,16 +21,19 @@
 </script>
 
 <svg
-	class="logo"
+	class={`logo ${motion}`}
 	viewBox={`${box.x} ${box.y} ${box.w} ${box.h}`}
 	width={Math.round((height * box.w) / box.h)}
 	{height}
 	aria-hidden="true"
 	focusable="false"
 >
-	<path class="ink" fill-rule="evenodd" d={T} />
+	<g class="t">
+		<path fill-rule="evenodd" d={T} />
+		<circle class="lid" cx="291.5" cy="43.5" r="14" />
+	</g>
 	{#if !icon}
-		<path class="ink" fill-rule="evenodd" d={X} />
+		<path fill-rule="evenodd" d={X} />
 		<path class="e" fill-rule="evenodd" d={E} />
 	{/if}
 </svg>
@@ -31,11 +42,112 @@
 	.logo {
 		display: block;
 		flex: none;
-	}
-	.ink {
+		overflow: visible;
 		fill: var(--c-fg);
 	}
 	.e {
 		fill: var(--c-primary);
+	}
+	.t {
+		/* The foot of the T stays on the baseline while the bird leans. */
+		transform-box: view-box;
+		transform-origin: 192px 432px;
+	}
+	.lid {
+		opacity: 0;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.intro .t {
+			animation: lean 0.9s 0.25s var(--ease-out) both;
+		}
+		.intro .e {
+			animation: drop 0.9s 0.25s var(--ease-out) both;
+		}
+		.intro .lid {
+			animation: blink 0.5s 1.5s 2;
+		}
+		.loop .t {
+			animation: lean-loop 1.6s ease-in-out infinite;
+		}
+		.loop .e {
+			animation: drop-loop 1.6s ease-in-out infinite;
+		}
+		.loop .lid {
+			animation: blink 3.2s 1.2s infinite;
+		}
+	}
+	@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+		:global(a:hover) > .intro .t {
+			animation: lean-loop 0.9s ease-in-out;
+		}
+		:global(a:hover) > .intro .e {
+			animation: drop-loop 0.9s ease-in-out;
+		}
+	}
+
+	@keyframes lean {
+		0% {
+			transform: rotate(-6deg);
+		}
+		40% {
+			transform: rotate(3.5deg);
+		}
+		70% {
+			transform: rotate(-0.8deg);
+		}
+		100% {
+			transform: none;
+		}
+	}
+	@keyframes drop {
+		0%,
+		22% {
+			transform: translateY(-30px);
+		}
+		40% {
+			transform: translateY(20px);
+		}
+		70% {
+			transform: translateY(-5px);
+		}
+		100% {
+			transform: none;
+		}
+	}
+	@keyframes lean-loop {
+		0%,
+		70%,
+		100% {
+			transform: none;
+		}
+		25% {
+			transform: rotate(-5deg);
+		}
+		45% {
+			transform: rotate(3.5deg);
+		}
+	}
+	@keyframes drop-loop {
+		0%,
+		36%,
+		75%,
+		100% {
+			transform: none;
+		}
+		47% {
+			transform: translateY(22px);
+		}
+	}
+	@keyframes blink {
+		0%,
+		20%,
+		100% {
+			opacity: 0;
+		}
+		8%,
+		14% {
+			opacity: 1;
+		}
 	}
 </style>

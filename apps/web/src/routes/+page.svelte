@@ -1,6 +1,6 @@
 <!--
 	Landing page for visitors; signed-in users go straight to their projects.
-	Mobile first: one column, the editor illustration simplifies on phones.
+	Mobile first: one column, the PDF page of the demo drops below the source on phones.
 -->
 <script lang="ts">
 	import Logo from '$lib/components/Logo.svelte';
@@ -10,6 +10,8 @@
 	import { prefs, cycleTheme } from '$lib/prefs.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Art, { type ArtName } from '$lib/components/Art.svelte';
+	import HeroDemo from '$lib/components/HeroDemo.svelte';
+	import { reveal } from '$lib/reveal';
 
 	let signedIn = $state(true);
 
@@ -29,10 +31,10 @@
 		{ art: 'feature-host', title: 'Yours to host', text: 'Self-hosted, sandboxed compiles, plain LaTeX files you can always take with you.' }
 	];
 
-	const STEPS: { title: string; text: string }[] = [
-		{ title: 'Start a project', text: 'From a template, a ZIP or a GitHub repository.' },
-		{ title: 'Write and compile', text: 'Source and PDF side by side, one key to recompile.' },
-		{ title: 'Share and publish', text: 'Invite co-authors, review changes, export the result.' }
+	const STEPS: { art: ArtName; title: string; text: string }[] = [
+		{ art: 'empty-projects', title: 'Start a project', text: 'From a template, a ZIP or a GitHub repository.' },
+		{ art: 'empty-pdf', title: 'Write and compile', text: 'Source and PDF side by side, one key to recompile.' },
+		{ art: 'empty-chat', title: 'Share and publish', text: 'Invite co-authors, review changes, export the result.' }
 	];
 </script>
 
@@ -43,13 +45,13 @@
 
 {#if signedIn}
 	<div class="boot" aria-busy="true">
-		<Logo height={44} />
+		<Logo height={44} motion="loop" />
 		<span class="sr-only">Loading ThoTeX…</span>
 	</div>
 {:else}
 	<a class="skip" href="#main">Skip to content</a>
 	<header class="nav">
-		<a class="brand" href="/" aria-label="ThoTeX home"><Logo height={28} /><span>ThoTeX</span></a>
+		<a class="brand" href="/" aria-label="ThoTeX home"><Logo height={28} motion="intro" /><span>ThoTeX</span></a>
 		<nav class="links" aria-label="Sections">
 			<a href="#features">Features</a>
 			<a href="#how">How it works</a>
@@ -80,36 +82,14 @@
 				</ul>
 			</div>
 
-			<div class="shot" aria-hidden="true">
-				<div class="win">
-					<div class="win-bar"><span></span><span></span><span></span><em>main.tex</em></div>
-					<pre class="code"><span class="k">\documentclass</span>&#123;article&#125;
-<span class="k">\usepackage</span>&#123;amsmath&#125;
-<span class="k">\begin</span>&#123;document&#125;
-<span class="k">\section</span>&#123;Introduction&#125;
-Energy and mass are
-<span class="k">\begin</span>&#123;equation&#125;
-  E = mc^2
-<span class="k">\end</span>&#123;equation&#125;
-<span class="k">\end</span>&#123;document&#125;</pre>
-					<div class="cursor-tag">Ana</div>
-				</div>
-				<div class="page">
-					<p class="pt">1&ensp;Introduction</p>
-					<p class="pl"></p>
-					<p class="pl short"></p>
-					<p class="eq"><i>E</i> = <i>mc</i><sup>2</sup><span>(1)</span></p>
-					<p class="pl"></p>
-					<p class="pl mid"></p>
-				</div>
-			</div>
+			<HeroDemo />
 		</section>
 
 		<section id="features" class="features" aria-labelledby="features-title">
 			<h2 id="features-title">Everything a paper needs</h2>
 			<ul class="grid">
-				{#each FEATURES as f (f.title)}
-					<li class="feature">
+				{#each FEATURES as f, i (f.title)}
+					<li class="feature" use:reveal={{ delay: (i % 4) * 60 }}>
 						<Art name={f.art} size={56} class="ficon" />
 						<h3>{f.title}</h3>
 						<p>{f.text}</p>
@@ -122,8 +102,11 @@ Energy and mass are
 			<h2 id="how-title">How it works</h2>
 			<ol class="steps">
 				{#each STEPS as s, i (s.title)}
-					<li>
-						<span class="num" aria-hidden="true">{i + 1}</span>
+					<li use:reveal={{ delay: i * 80 }}>
+						<div class="scene" aria-hidden="true">
+							<Art name={s.art} size={112} />
+							<span class="num">{i + 1}</span>
+						</div>
 						<div>
 							<h3>{s.title}</h3>
 							<p>{s.text}</p>
@@ -133,7 +116,8 @@ Energy and mass are
 			</ol>
 		</section>
 
-		<section class="final" aria-labelledby="final-title">
+		<section class="final" aria-labelledby="final-title" use:reveal>
+			<Logo height={84} motion="intro" />
 			<h2 id="final-title">Your next paper starts here.</h2>
 			<a class="btn primary lg" href="/login?mode=register">Create a free account</a>
 		</section>
@@ -248,7 +232,7 @@ Energy and mass are
 		letter-spacing: -0.02em;
 	}
 	.ink {
-		background: linear-gradient(transparent 70%, var(--c-accent-soft) 70%);
+		background: linear-gradient(transparent 70%, var(--c-accent-soft) 70%) no-repeat 0 0 / 100% 100%;
 	}
 	.lede {
 		margin: var(--space-4) 0 0;
@@ -284,114 +268,6 @@ Energy and mass are
 	}
 	.ticks :global(svg) {
 		color: var(--c-success);
-	}
-
-	/* the illustration */
-	.shot {
-		position: relative;
-		padding-bottom: 120px;
-	}
-	.win {
-		position: relative;
-		border: 1px solid var(--c-border);
-		border-radius: var(--radius-xl);
-		background: var(--c-panel);
-		box-shadow: var(--shadow-lg);
-		overflow: hidden;
-	}
-	.win-bar {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		padding: 10px 12px;
-		border-bottom: 1px solid var(--c-border);
-		background: var(--c-surface);
-	}
-	.win-bar span {
-		width: 10px;
-		height: 10px;
-		border-radius: 50%;
-		background: var(--c-border-strong);
-		opacity: 0.5;
-	}
-	.win-bar em {
-		margin-left: 8px;
-		font: 12px var(--font-mono);
-		font-style: normal;
-		color: var(--c-muted);
-	}
-	.code {
-		margin: 0;
-		padding: 14px 16px 18px;
-		font: 13px/1.7 var(--font-mono);
-		color: var(--c-fg);
-		white-space: pre;
-		overflow: hidden;
-	}
-	.code .k {
-		color: var(--c-primary-text);
-	}
-	.cursor-tag {
-		position: absolute;
-		left: 150px;
-		top: 132px;
-		padding: 1px 6px;
-		border-radius: 4px;
-		background: var(--c-accent-solid);
-		color: var(--c-accent-fg);
-		font: 600 11px var(--font-sans);
-	}
-	.cursor-tag::before {
-		content: '';
-		position: absolute;
-		left: 0;
-		top: 100%;
-		width: 2px;
-		height: 18px;
-		background: var(--c-accent-solid);
-	}
-	.page {
-		position: absolute;
-		right: 4%;
-		bottom: 0;
-		width: min(48%, 260px);
-		aspect-ratio: 1 / 1.1;
-		padding: 18px 18px;
-		border-radius: 6px;
-		background: white;
-		color: #222;
-		box-shadow: var(--shadow-lg);
-		font-family: 'Iowan Old Style', Georgia, serif;
-	}
-	.page p {
-		margin: 0 0 9px;
-	}
-	.pt {
-		font-weight: 700;
-		font-size: 13px;
-	}
-	.pl {
-		height: 6px;
-		border-radius: 3px;
-		background: #e6e2e6;
-	}
-	.pl.short {
-		width: 62%;
-	}
-	.pl.mid {
-		width: 80%;
-	}
-	.eq {
-		display: flex;
-		justify-content: center;
-		position: relative;
-		font-size: 14px;
-		padding: 4px 0;
-	}
-	.eq span {
-		position: absolute;
-		right: 0;
-		font-size: 11px;
 	}
 
 	/* ---- features ---- */
@@ -441,22 +317,24 @@ Energy and mass are
 		display: grid;
 		gap: var(--space-4);
 	}
-	.steps li {
-		display: flex;
-		gap: var(--space-4);
-		align-items: flex-start;
-	}
-	.steps h3 {
-		margin-top: 2px;
+	.scene {
+		position: relative;
+		display: grid;
+		place-items: center;
+		height: 176px;
+		border-radius: var(--radius-xl);
+		background: linear-gradient(135deg, var(--c-primary-soft), var(--c-accent-soft));
 	}
 	.num {
-		flex: none;
+		position: absolute;
+		left: 12px;
+		top: 12px;
 		display: grid;
 		place-items: center;
 		width: 36px;
 		height: 36px;
 		border-radius: 50%;
-		background: var(--c-accent-soft);
+		background: var(--c-panel);
 		color: var(--c-accent-text);
 		font: 700 16px var(--font-display);
 	}
@@ -470,7 +348,11 @@ Energy and mass are
 		text-align: center;
 		display: grid;
 		justify-items: center;
-		gap: var(--space-2);
+		gap: var(--space-5);
+	}
+	/* The bird waits until the section is on screen. */
+	.final:not(:global(.seen)) :global(.logo *) {
+		animation-play-state: paused;
 	}
 	.final h2 {
 		margin-bottom: var(--space-4);
@@ -500,9 +382,6 @@ Energy and mass are
 		.hide-xs {
 			display: none;
 		}
-		.cursor-tag {
-			display: none;
-		}
 	}
 	@media (min-width: 640px) {
 		.grid {
@@ -510,9 +389,6 @@ Energy and mass are
 		}
 		.steps {
 			grid-template-columns: repeat(3, 1fr);
-		}
-		.steps li {
-			flex-direction: column;
 		}
 		.cta .btn {
 			flex: none;
@@ -528,12 +404,6 @@ Energy and mass are
 		main {
 			padding: 0 var(--space-8);
 		}
-		.shot {
-			padding-bottom: 72px;
-		}
-		.page {
-			width: min(58%, 260px);
-		}
 		.hero {
 			grid-template-columns: 1.05fr 1fr;
 			align-items: center;
@@ -548,6 +418,14 @@ Energy and mass are
 		}
 	}
 	@media (prefers-reduced-motion: no-preference) {
+		.ink {
+			animation: underline 0.7s 0.5s var(--ease-out) both;
+		}
+		@keyframes underline {
+			from {
+				background-size: 0 100%;
+			}
+		}
 		.feature {
 			transition: border-color 0.15s, transform 0.15s;
 		}

@@ -92,7 +92,7 @@
 
 <div class="wrap">
 	<div class="card">
-		<Logo height={44} />
+		<Logo height={44} motion={ready || error ? 'none' : 'loop'} />
 		{#if error}
 			<Icon name="alert-circle" size={28} />
 			<h1>Can’t connect</h1>
