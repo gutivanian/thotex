@@ -1,5 +1,5 @@
 <script lang="ts">
-	import markUrl from '$lib/assets/brand/mark.webp';
+	import Logo from '$lib/components/Logo.svelte';
 	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
@@ -2325,7 +2325,7 @@
 <div class="ide" class:focus={focusMode}>
 	<header class="topbar">
 		<a href="/projects" class="brand" title="All projects" aria-label="Back to all projects">
-			<img class="mark" src={markUrl} alt="" aria-hidden="true" />
+			<Logo height={24} icon />
 		</a>
 		<nav class="menubar" aria-label="Application menu">
 			<Menu items={fileMenu} label="File" triggerClass="mb-btn" menubar={menubar('file')}>{#snippet trigger()}File{/snippet}</Menu>
@@ -2979,12 +2979,6 @@
 		width: var(--rail-w);
 		height: 100%;
 		text-decoration: none;
-	}
-	.mark {
-		display: block;
-		width: 28px;
-		height: 28px;
-		border-radius: 8px;
 	}
 	.menubar {
 		display: flex;

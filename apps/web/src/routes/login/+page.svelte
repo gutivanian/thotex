@@ -1,5 +1,5 @@
 <script lang="ts">
-	import markUrl from '$lib/assets/brand/mark.webp';
+	import Logo from '$lib/components/Logo.svelte';
 	import hero640 from '$lib/assets/brand/hero-640.webp';
 	import hero1200 from '$lib/assets/brand/hero-1200.webp';
 	import { onMount } from 'svelte';
@@ -89,7 +89,7 @@
 
 <div class="page">
 	<header class="nav">
-		<span class="brand"><img class="mark" src={markUrl} alt="" aria-hidden="true" />ThoTeX</span>
+		<span class="brand"><Logo height={28} />ThoTeX</span>
 		<button class="icon-btn" onclick={cycleTheme} aria-label={`Theme: ${prefs.theme}`} title={`Theme: ${prefs.theme}`}>
 			<Icon name={prefs.theme === 'dark' ? 'moon' : prefs.theme === 'light' ? 'sun' : 'monitor'} />
 		</button>
@@ -190,12 +190,6 @@
 		font-weight: 600;
 		font-size: 22px;
 		letter-spacing: -0.02em;
-	}
-	.mark {
-		display: block;
-		width: 30px;
-		height: 30px;
-		border-radius: 8px;
 	}
 	main {
 		flex: 1;

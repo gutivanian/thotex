@@ -3,7 +3,7 @@
 	Mobile first: one column, the editor illustration simplifies on phones.
 -->
 <script lang="ts">
-	import markUrl from '$lib/assets/brand/mark.webp';
+	import Logo from '$lib/components/Logo.svelte';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { getToken } from '$lib/auth';
@@ -43,13 +43,13 @@
 
 {#if signedIn}
 	<div class="boot" aria-busy="true">
-		<img class="mark" src={markUrl} alt="" aria-hidden="true" />
+		<Logo height={44} />
 		<span class="sr-only">Loading ThoTeX…</span>
 	</div>
 {:else}
 	<a class="skip" href="#main">Skip to content</a>
 	<header class="nav">
-		<a class="brand" href="/" aria-label="ThoTeX home"><img class="mark" src={markUrl} alt="" aria-hidden="true" /><span>ThoTeX</span></a>
+		<a class="brand" href="/" aria-label="ThoTeX home"><Logo height={28} /><span>ThoTeX</span></a>
 		<nav class="links" aria-label="Sections">
 			<a href="#features">Features</a>
 			<a href="#how">How it works</a>
@@ -140,7 +140,7 @@ Energy and mass are
 	</main>
 
 	<footer class="foot">
-		<span class="brand small"><img class="mark" src={markUrl} alt="" aria-hidden="true" />ThoTeX</span>
+		<span class="brand small"><Logo height={22} />ThoTeX</span>
 		<span class="muted">Collaborative LaTeX, self-hosted.</span>
 		<a href="/login">Sign in</a>
 	</footer>
@@ -151,16 +151,6 @@ Energy and mass are
 		min-height: 100dvh;
 		display: grid;
 		place-items: center;
-	}
-	.mark {
-		display: block;
-		width: 32px;
-		height: 32px;
-		border-radius: 9px;
-	}
-	.boot .mark {
-		width: 40px;
-		height: 40px;
 	}
 	.skip {
 		position: absolute;
@@ -199,11 +189,6 @@ Energy and mass are
 	}
 	.brand.small {
 		font-size: 16px;
-	}
-	.brand.small .mark {
-		width: 24px;
-		height: 24px;
-		border-radius: 7px;
 	}
 	.links {
 		display: none;

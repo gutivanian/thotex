@@ -5,7 +5,7 @@
 	redirect URI the client registered).
 -->
 <script lang="ts">
-	import markUrl from '$lib/assets/brand/mark.webp';
+	import Logo from '$lib/components/Logo.svelte';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { ApiError, getMe, oauthApprove, oauthClient } from '$lib/api';
@@ -92,7 +92,7 @@
 
 <div class="wrap">
 	<div class="card">
-		<img class="mark" src={markUrl} alt="" aria-hidden="true" />
+		<Logo height={44} />
 		{#if error}
 			<Icon name="alert-circle" size={28} />
 			<h1>Can’t connect</h1>
@@ -138,12 +138,6 @@
 		border-radius: var(--radius-xl, 14px);
 		background: var(--c-panel);
 		text-align: center;
-	}
-	.mark {
-		display: block;
-		width: 44px;
-		height: 44px;
-		border-radius: 11px;
 	}
 	h1 {
 		margin: 0;

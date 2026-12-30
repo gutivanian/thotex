@@ -1,5 +1,5 @@
 <script lang="ts">
-	import markUrl from '$lib/assets/brand/mark.webp';
+	import Logo from '$lib/components/Logo.svelte';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { clearSession, getEmail } from '$lib/auth';
@@ -447,7 +447,7 @@
 
 <div class="shell">
 	<aside class="sidebar">
-		<a class="brand" href="/projects"><img class="mark" src={markUrl} alt="" aria-hidden="true" /><span class="word">ThoTeX</span></a>
+		<a class="brand" href="/projects"><Logo height={28} /><span class="word">ThoTeX</span></a>
 		<Menu items={newItems} label="New project" triggerClass="btn primary lg new-btn">
 			{#snippet trigger()}<Icon name="plus" /> New project{/snippet}
 		</Menu>
@@ -865,12 +865,6 @@
 		text-decoration: none;
 		color: var(--c-fg);
 		padding: 0 var(--space-1);
-	}
-	.mark {
-		display: block;
-		width: 30px;
-		height: 30px;
-		border-radius: 8px;
 	}
 	.word {
 		font-family: var(--font-display);
